@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Fork and knife">
+  <rect width="512" height="512" fill="#000"/>
+  <g fill="none" stroke="#fff" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M132 78v70c0 29 18 47 48 47s48-18 48-47V78"/>
+    <path d="M132 78v52m32-52v52m32-52v52m32-52v52"/>
+    <path d="M180 194v240"/>
+    <path d="M335 76c38 26 64 81 64 144h-47v214"/>
+  </g>
+</svg>

@@ -1,0 +1,844 @@
+import {
+  DEFAULT_CALORIE_TARGET,
+  SEED_PRODUCTS,
+  calculateMacros,
+  goalStatus,
+  parseLocalizedNumber,
+  snapshotForProduct,
+  targetDifference,
+  totalMacros,
+  validateBackup,
+} from "./core.mjs";
+import { appLocale, translate, translateCount, translatedSeedNote } from "./i18n.mjs";
+
+const DB_NAME = "kbzhv-local-tracker";
+const DB_VERSION = 1;
+const root = document.getElementById("main-content");
+const navRoot = document.getElementById("bottom-nav");
+const modalRoot = document.getElementById("modal-root");
+const toastRoot = document.getElementById("toast");
+
+const state = {
+  db: null,
+  view: "today",
+  selectedDate: localDateKey(),
+  language: "uk",
+  products: [],
+  entries: [],
+  settings: { targetKcal: DEFAULT_CALORIE_TARGET, language: "uk" },
+  productQuery: "",
+  historyLimit: 60,
+  entryDraft: null,
+  confirmation: null,
+  offlineReady: false,
+  toastTimer: null,
+  loadError: "",
+};
+
+const t = (key, values) => translate(state.language, key, values);
+const numberLocale = () => appLocale(state.language);
+
+function formatNumber(value) {
+  return new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: 2 }).format(Number(value || 0));
+}
+
+function formatKcal(value) {
+  return new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: 2 }).format(Number(value || 0));
+}
+
+function formatDate(key, short = false) {
+  const options = short
+    ? { day: "numeric", month: "short", year: "numeric" }
+    : { day: "numeric", month: "long", year: "numeric" };
+  return new Intl.DateTimeFormat(numberLocale(), options).format(dateFromKey(key));
+}
+
+function localDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function dateFromKey(key) {
+  const [year, month, day] = String(key).split("-").map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function readableDate(key, short = false) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(key))) return String(key || "");
+  return formatDate(key, short);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+}
+
+function escapeText(key, values) {
+  return escapeHtml(t(key, values));
+}
+
+function icon(name, size = 20) {
+  const paths = {
+    today: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
+    products: '<path d="M4 5h16M4 12h16M4 19h16"/><circle cx="7" cy="5" r="1"/><circle cx="7" cy="12" r="1"/><circle cx="7" cy="19" r="1"/>',
+    history: '<path d="M4 18V6M4 18h16M8 15v-4M12 15V8M16 15v-6"/>',
+    settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    right: '<path d="m9 18 6-6-6-6"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
+    delete: '<path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6"/>',
+    close: '<path d="m18 6-12 12M6 6l12 12"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/>',
+  };
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ""}</svg>`;
+}
+
+function makeId(prefix = "id") {
+  return `${prefix}-${crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+}
+
+function requestValue(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error(t("error.database")));
+  });
+}
+
+function transactionDone(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error(t("error.cannotSave")));
+    transaction.onabort = () => reject(transaction.error || new Error(t("error.saveCancelled")));
+  });
+}
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) return reject(new Error(t("error.indexedDbUnsupported")));
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("products")) {
+        const products = db.createObjectStore("products", { keyPath: "id" });
+        products.createIndex("name", "name", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("entries")) {
+        const entries = db.createObjectStore("entries", { keyPath: "id" });
+        entries.createIndex("date", "date", { unique: false });
+        entries.createIndex("productId", "productId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("settings")) db.createObjectStore("settings", { keyPath: "key" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error(t("error.openDatabase")));
+  });
+}
+
+async function dbGet(storeName, key) {
+  const tx = state.db.transaction(storeName, "readonly");
+  const done = transactionDone(tx);
+  const result = await requestValue(tx.objectStore(storeName).get(key));
+  await done;
+  return result;
+}
+
+async function dbGetAll(storeName) {
+  const tx = state.db.transaction(storeName, "readonly");
+  const done = transactionDone(tx);
+  const result = await requestValue(tx.objectStore(storeName).getAll());
+  await done;
+  return result;
+}
+
+async function dbPut(storeName, value) {
+  const tx = state.db.transaction(storeName, "readwrite");
+  const done = transactionDone(tx);
+  tx.objectStore(storeName).put(value);
+  await done;
+}
+
+async function dbDelete(storeName, key) {
+  const tx = state.db.transaction(storeName, "readwrite");
+  const done = transactionDone(tx);
+  tx.objectStore(storeName).delete(key);
+  await done;
+}
+
+async function dbEntriesForProduct(productId) {
+  const tx = state.db.transaction("entries", "readonly");
+  const done = transactionDone(tx);
+  const result = await requestValue(tx.objectStore("entries").index("productId").getAll(productId));
+  await done;
+  return result;
+}
+
+async function initializeStorage() {
+  state.db = await openDatabase();
+  const settings = await dbGet("settings", "app");
+  if (!settings) {
+    const tx = state.db.transaction(["products", "settings"], "readwrite");
+    const done = transactionDone(tx);
+    const productStore = tx.objectStore("products");
+    for (const product of SEED_PRODUCTS) productStore.put({ ...product });
+    tx.objectStore("settings").put({ key: "app", targetKcal: DEFAULT_CALORIE_TARGET, language: "uk", initialized: true });
+    await done;
+  }
+  await refreshData();
+}
+
+async function refreshData() {
+  const [products, entries, storedSettings] = await Promise.all([
+    dbGetAll("products"),
+    dbGetAll("entries"),
+    dbGet("settings", "app"),
+  ]);
+  state.products = products.sort((a, b) => a.name.localeCompare(b.name, "uk"));
+  state.entries = entries.sort((a, b) => a.createdAt - b.createdAt);
+  state.settings = {
+    targetKcal: storedSettings?.targetKcal === "" || storedSettings?.targetKcal === undefined ? DEFAULT_CALORIE_TARGET : storedSettings.targetKcal,
+    language: storedSettings?.language === "en" ? "en" : "uk",
+  };
+  state.language = state.settings.language;
+  render();
+}
+
+function entriesOn(date) {
+  return state.entries.filter((entry) => entry.date === date).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function totalsFor(date) {
+  return totalMacros(entriesOn(date));
+}
+
+function renderNav() {
+  const items = [
+    ["today", "today", "nav.today"],
+    ["products", "products", "nav.products"],
+    ["history", "history", "nav.history"],
+    ["settings", "settings", "nav.settings"],
+  ];
+  navRoot.setAttribute("aria-label", t("nav.label"));
+  navRoot.innerHTML = items.map(([view, iconName, labelKey]) => `
+    <button class="nav-button ${state.view === view ? "active" : ""}" type="button" data-view="${view}" aria-current="${state.view === view ? "page" : "false"}">
+      <span class="nav-icon">${icon(iconName, 20)}</span><span>${escapeText(labelKey)}</span>
+    </button>`).join("");
+}
+
+function render() {
+  document.documentElement.lang = state.language;
+  document.title = t("app.documentTitle");
+  if (state.loadError) {
+    root.innerHTML = `<section class="screen"><div class="error-card"><strong>${escapeText("error.startupTitle")}</strong><p>${escapeHtml(state.loadError)}</p><p>${escapeText("error.startupBody")}</p></div></section>`;
+    renderNav();
+    return;
+  }
+  const view = {
+    today: renderToday,
+    products: renderProducts,
+    history: renderHistory,
+    settings: renderSettings,
+  }[state.view] || renderToday;
+  root.innerHTML = view();
+  renderNav();
+}
+
+function renderToday() {
+  const entries = entriesOn(state.selectedDate);
+  const totals = totalMacros(entries);
+  const target = state.settings.targetKcal;
+  const difference = targetDifference(totals.kcal, target);
+  const sign = goalStatus(totals.kcal, target, entries.length > 0);
+  const progress = target && target > 0 ? Math.min(100, Math.max(0, totals.kcal / target * 100)) : 0;
+  const diffText = difference === null ? t("today.targetDisabled") : difference === 0 ? t("today.targetReached") : difference > 0 ? t("today.aboveTarget", { value: formatKcal(difference) }) : t("today.remaining", { value: formatKcal(Math.abs(difference)) });
+
+  const dayTitle = state.selectedDate === localDateKey() ? t("today.title") : readableDate(state.selectedDate);
+  return `<section class="screen">
+    <header class="screen-header">
+      <div><div class="eyebrow">${escapeText("today.eyebrow")}</div><h1>${escapeHtml(dayTitle)}</h1></div>
+      <span class="online-indicator ${navigator.onLine ? "" : "offline"}">${escapeText(navigator.onLine ? (state.offlineReady ? "connection.ready" : "connection.online") : "connection.offline")}</span>
+    </header>
+    <div class="date-switcher" role="group" aria-label="${escapeText("aria.datePicker")}">
+      <button class="icon-button" type="button" data-action="date-step" data-step="-1" aria-label="${escapeText("aria.previousDay")}">${icon("left")}</button>
+      <input id="selected-date" type="date" value="${escapeHtml(state.selectedDate)}" aria-label="${escapeText("aria.datePicker")}" />
+      <button class="icon-button" type="button" data-action="date-step" data-step="1" aria-label="${escapeText("aria.nextDay")}">${icon("right")}</button>
+      <button class="quiet-button" type="button" data-action="go-today">${escapeText("aria.goToday")}</button>
+    </div>
+    <div class="calorie-card">
+      <div class="calorie-top">
+        <div><div class="eyebrow">${escapeText("today.calories")}</div><div class="calorie-value"><strong>${formatKcal(totals.kcal)}</strong><span>${escapeText("unit.kcal")}</span></div></div>
+        <span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText(sign ? "aria.dailyStatus" : "aria.noEntries")}">${sign || "·"}</span>
+      </div>
+      ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatKcal(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatKcal(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
+        <div class="calorie-foot"><span>${escapeText("today.targetLabel", { value: formatKcal(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
+    </div>
+    <div class="macro-grid" aria-label="${escapeText("aria.macroSummary")}">
+      ${macroCard("macro.protein", totals.protein)}${macroCard("macro.fat", totals.fat)}${macroCard("macro.carbs", totals.carbs)}
+    </div>
+    <div class="section-heading"><h2>${escapeText("today.entryHeading")}</h2><span class="muted tiny">${escapeHtml(translateCount(state.language, "today.entryCount", entries.length))}</span></div>
+    ${entries.length ? `<div class="entry-list">${entries.map((entry) => renderEntryCard(entry)).join("")}</div>` : `<div class="empty-state"><strong>${escapeText("today.emptyTitle")}</strong><span>${escapeText("today.emptyBody")}</span></div>`}
+    <button class="sticky-add" type="button" data-action="add-entry" aria-label="${escapeText("aria.addProduct")}">${icon("plus", 24)}</button>
+  </section>`;
+}
+
+function macroCard(labelKey, value) {
+  return `<div class="macro-card"><span>${escapeText(labelKey)}</span><strong>${formatNumber(value)} <small>${escapeText("unit.grams")}</small></strong></div>`;
+}
+
+function renderEntryCard(entry) {
+  const macros = calculateMacros(entry.snapshot, entry.grams);
+  return `<article class="entry-card">
+    <div>
+      <div class="entry-title">${escapeHtml(entry.snapshot.name)}</div>
+      <div class="entry-subtitle">${formatNumber(entry.grams)} ${escapeText("unit.grams")}</div>
+      <div class="entry-macros">${escapeText("macro.proteinShort")} ${formatNumber(macros.protein)} · ${escapeText("macro.fatShort")} ${formatNumber(macros.fat)} · ${escapeText("macro.carbsShort")} ${formatNumber(macros.carbs)}</div>
+    </div>
+    <div><div class="entry-calories">${formatKcal(macros.kcal)} ${escapeText("unit.kcal")}</div>
+      <div class="entry-actions">
+        <button class="mini-action" type="button" data-action="edit-entry" data-id="${escapeHtml(entry.id)}" aria-label="${escapeText("form.editEntryAria")}">${icon("edit", 17)}</button>
+        <button class="mini-action" type="button" data-action="delete-entry" data-id="${escapeHtml(entry.id)}" aria-label="${escapeText("form.deleteEntryAria")}">${icon("delete", 17)}</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderProducts() {
+  const products = filterProducts(state.productQuery);
+  return `<section class="screen">
+    <header class="screen-header"><div><div class="eyebrow">${escapeText("products.eyebrow")}</div><h1>${escapeText("products.title")}</h1></div><button class="primary-button" type="button" data-action="new-product">${icon("plus", 17)} ${escapeText("products.add")}</button></header>
+    <input class="search-field" id="product-search" type="search" aria-label="${escapeText("aria.productSearch")}" placeholder="${escapeText("products.search")}" value="${escapeHtml(state.productQuery)}" autocomplete="off" />
+    <div id="product-list" class="product-list">${renderProductCards(products)}</div>
+    <p class="muted tiny">${escapeText("products.per100Hint")}</p>
+  </section>`;
+}
+
+function filterProducts(query) {
+  const normalized = String(query || "").trim().toLocaleLowerCase(numberLocale());
+  if (!normalized) return state.products;
+  return state.products.filter((product) => `${product.name} ${product.sourceNote || ""}`.toLocaleLowerCase(numberLocale()).includes(normalized));
+}
+
+function renderProductCards(products) {
+  if (!products.length) return `<div class="empty-state"><strong>${escapeText(state.products.length ? "products.notFound" : "products.empty")}</strong><span>${escapeText(state.products.length ? "products.trySearch" : "products.addFirst")}</span></div>`;
+  return products.map((product) => `<article class="product-card">
+    <div><h3>${escapeHtml(product.name)}</h3><div class="product-meta">${escapeText("macro.proteinShort")} ${formatNumber(product.proteinPer100)} · ${escapeText("macro.fatShort")} ${formatNumber(product.fatPer100)} · ${escapeText("macro.carbsShort")} ${formatNumber(product.carbsPer100)} ${escapeText("unit.grams")} / 100 ${escapeText("unit.grams")}</div>${product.sourceNote ? `<div class="product-note">${escapeHtml(translatedSeedNote(state.language, product.sourceNote))}</div>` : ""}</div>
+    <div><div class="product-energy">${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")}</div><div class="entry-actions">
+      <button class="mini-action" type="button" data-action="edit-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.edit")}">${icon("edit", 17)}</button>
+      <button class="mini-action" type="button" data-action="delete-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.delete")}">${icon("delete", 17)}</button>
+    </div></div>
+  </article>`).join("");
+}
+
+function renderHistory() {
+  const grouped = new Map();
+  for (const entry of state.entries) {
+    if (!grouped.has(entry.date)) grouped.set(entry.date, []);
+    grouped.get(entry.date).push(entry);
+  }
+  const days = [...grouped.entries()].map(([date, entries]) => ({ date, entries, totals: totalMacros(entries) })).sort((a, b) => b.date.localeCompare(a.date));
+  const visible = days.slice(0, state.historyLimit);
+  return `<section class="screen">
+    <header class="screen-header"><div><div class="eyebrow">${escapeText("history.eyebrow")}</div><h1>${escapeText("history.title")}</h1></div><span class="muted tiny">${escapeHtml(translateCount(state.language, "history.days", days.length))}</span></header>
+    <div class="date-switcher history-date-switcher"><span></span><input id="history-date" type="date" value="${escapeHtml(state.selectedDate)}" aria-label="${escapeText("aria.historyDate")}" /><span></span><button class="quiet-button" type="button" data-action="history-open-date">${escapeText("history.open")}</button></div>
+    ${visible.length ? `<div class="history-list">${visible.map((day) => {
+      const sign = goalStatus(day.totals.kcal, state.settings.targetKcal, true);
+      const difference = targetDifference(day.totals.kcal, state.settings.targetKcal);
+      const delta = difference === null ? t("history.noTarget") : difference === 0 ? t("history.atTarget") : difference > 0 ? t("history.aboveTarget", { value: `${formatKcal(difference)} ${t("unit.kcal")}` }) : t("history.belowTarget", { value: `${formatKcal(Math.abs(difference))} ${t("unit.kcal")}` });
+      return `<button class="history-card ${day.date === state.selectedDate ? "selected" : ""}" type="button" data-action="open-history-day" data-date="${escapeHtml(day.date)}">
+        <div><div class="history-date">${escapeHtml(readableDate(day.date, true))}</div><div class="history-detail">${escapeText("macro.proteinShort")} ${formatNumber(day.totals.protein)} · ${escapeText("macro.fatShort")} ${formatNumber(day.totals.fat)} · ${escapeText("macro.carbsShort")} ${formatNumber(day.totals.carbs)} ${escapeText("unit.grams")} · ${escapeHtml(delta)}</div></div>
+        <div class="history-kcal">${formatKcal(day.totals.kcal)} ${escapeText("unit.kcal")}</div><span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText("aria.dailyStatus")}">${sign || "·"}</span>
+      </button>`;
+    }).join("")}</div>${days.length > visible.length ? `<button class="secondary-button full" type="button" data-action="history-more">${escapeText("history.showMore")}</button>` : ""}` : `<div class="empty-state"><strong>${escapeText("history.emptyTitle")}</strong><span>${escapeText("history.emptyBody")}</span></div>`}
+  </section>`;
+}
+
+function renderSettings() {
+  const target = state.settings.targetKcal;
+  const installed = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  return `<section class="screen">
+    <header class="screen-header"><div><div class="eyebrow">${escapeText("settings.eyebrow")}</div><h1>${escapeText("settings.title")}</h1></div></header>
+    <div class="settings-card language-card">
+      <h2>${escapeText("settings.languageHeading")}</h2>
+      <div class="field"><label for="language-select">${escapeText("settings.languageLabel")}</label><select id="language-select" name="language"><option value="uk" ${state.language === "uk" ? "selected" : ""}>${escapeText("settings.ukrainian")}</option><option value="en" ${state.language === "en" ? "selected" : ""}>${escapeText("settings.english")}</option></select></div>
+    </div>
+    <form id="settings-form" class="settings-card">
+      <h2>${escapeText("settings.goalHeading")}</h2>
+      <p>${escapeText("settings.goalDescription")}</p>
+      <div class="field"><label for="target-kcal">${escapeText("settings.goalLabel")}</label><input id="target-kcal" name="targetKcal" type="text" inputmode="decimal" autocomplete="off" placeholder="${escapeText("settings.noGoalPlaceholder")}" value="${target === null ? "" : escapeHtml(String(target))}" /></div>
+      <button class="secondary-button full" type="submit">${escapeText("settings.saveGoal")}</button>
+    </form>
+    <div class="settings-card">
+      <h2>${escapeText("settings.backupHeading")}</h2>
+      <p>${escapeText("settings.backupDescription")}</p>
+      <div class="backup-actions">
+        <button class="secondary-button full" type="button" data-action="export-backup">${icon("download", 18)} ${escapeText("settings.export")}</button>
+        <button class="secondary-button full" type="button" data-action="import-open">${icon("upload", 18)} ${escapeText("settings.restore")}</button>
+        <input id="backup-file" class="file-input" type="file" accept="application/json,.json" aria-label="${escapeText("settings.restore")}" />
+      </div>
+    </div>
+    <div class="settings-card">
+      <h2>${escapeText("settings.dataHeading")}</h2>
+      <p>${escapeText("settings.dataDescription")}</p>
+      <div class="divider"></div>
+      <button class="danger-button" type="button" data-action="reset-open">${escapeText("settings.deleteAll")}</button>
+    </div>
+    <div class="notice">${escapeText(installed ? "settings.installed" : "settings.installHint")} ${escapeText("settings.httpsHint")}</div>
+    <p class="muted tiny">${escapeText("settings.noEntryStatus")}</p>
+  </section>`;
+}
+
+function closeModal() {
+  modalRoot.innerHTML = "";
+  state.entryDraft = null;
+  state.confirmation = null;
+}
+
+function modalFrame(title, content) {
+  modalRoot.innerHTML = `<div class="sheet-backdrop" data-action="backdrop-close"><section class="sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2>${escapeHtml(title)}</h2><button class="sheet-close" type="button" data-action="close-modal" aria-label="${escapeText("aria.close")}">${icon("close", 19)}</button></div>${content}</section></div>`;
+}
+
+function openProductModal(product = null, afterSave = null) {
+  const editing = Boolean(product);
+  const content = `<form id="product-form" data-id="${editing ? escapeHtml(product.id) : ""}" data-after-save="${afterSave || ""}">
+    <div class="field"><label for="product-name">${escapeText("form.productName")}</label><input id="product-name" name="name" required maxlength="80" autocomplete="off" value="${escapeHtml(product?.name || "")}" /></div>
+    <div class="field-grid">
+      <div class="field"><label for="product-kcal">${escapeText("form.kcalPer100")}</label><input id="product-kcal" name="kcalPer100" type="text" inputmode="decimal" data-numeric="true" required value="${product ? escapeHtml(product.kcalPer100) : ""}" /></div>
+      <div class="field"><label for="product-protein">${escapeText("form.protein")}</label><input id="product-protein" name="proteinPer100" type="text" inputmode="decimal" data-numeric="true" required value="${product ? escapeHtml(product.proteinPer100) : ""}" /></div>
+      <div class="field"><label for="product-fat">${escapeText("form.fat")}</label><input id="product-fat" name="fatPer100" type="text" inputmode="decimal" data-numeric="true" required value="${product ? escapeHtml(product.fatPer100) : ""}" /></div>
+      <div class="field"><label for="product-carbs">${escapeText("form.carbs")}</label><input id="product-carbs" name="carbsPer100" type="text" inputmode="decimal" data-numeric="true" required value="${product ? escapeHtml(product.carbsPer100) : ""}" /></div>
+    </div>
+    <div class="field"><label for="product-note">${escapeText("form.source")}</label><input id="product-note" name="sourceNote" maxlength="160" placeholder="${escapeText("form.sourcePlaceholder")}" value="${escapeHtml(product?.sourceNote || "")}" /></div>
+    <p class="muted tiny">${escapeText("form.productHelp")}</p>
+    <div class="form-actions"><button class="primary-button full" type="submit">${escapeText(editing ? "form.saveChanges" : "form.addProduct")}</button></div>
+  </form>`;
+  modalFrame(t(editing ? "form.editProduct" : "form.newProduct"), content);
+  setTimeout(() => document.getElementById("product-name")?.focus(), 30);
+}
+
+function openEntryPicker(editEntryId = null, query = "", grams = null) {
+  state.entryDraft = { editEntryId, grams };
+  const content = `<p class="muted tiny">${escapeText("form.pickerHelp")}</p>
+    <input id="entry-product-search" class="search-field" type="search" aria-label="${escapeText("form.searchProduct")}" placeholder="${escapeText("form.searchProduct")}" autocomplete="off" value="${escapeHtml(query)}" />
+    <div id="picker-results" class="picker-results"></div>
+    <button class="text-button" type="button" data-action="picker-new-product">${icon("plus", 16)} ${escapeText("form.createProduct")}</button>`;
+  modalFrame(t("form.pickerTitle"), content);
+  renderPickerResults(query);
+  document.getElementById("entry-product-search")?.focus();
+}
+
+function renderPickerResults(query = "") {
+  const target = document.getElementById("picker-results");
+  if (!target) return;
+  const normalized = String(query || "").trim().toLocaleLowerCase(numberLocale());
+  const products = state.products.filter((product) => !normalized || product.name.toLocaleLowerCase(numberLocale()).includes(normalized));
+  target.innerHTML = products.length ? products.map((product) => `<button class="picker-option" type="button" data-action="picker-select" data-id="${escapeHtml(product.id)}"><span><strong>${escapeHtml(product.name)}</strong><small>${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")} · ${escapeText("macro.proteinShort")} ${formatNumber(product.proteinPer100)} · ${escapeText("macro.fatShort")} ${formatNumber(product.fatPer100)} · ${escapeText("macro.carbsShort")} ${formatNumber(product.carbsPer100)} / 100 ${escapeText("unit.grams")}</small></span>${icon("right", 17)}</button>`).join("") : `<div class="empty-state"><strong>${escapeText("form.notFoundProduct")}</strong><span>${escapeText("form.addProductToBase")}</span></div>`;
+}
+
+function openEntryForm(product, grams = 100, editEntryId = null, productId = product.id || null) {
+  const parsedGrams = parseLocalizedNumber(grams);
+  const amount = parsedGrams !== null && parsedGrams > 0 ? parsedGrams : 100;
+  state.entryDraft = { product, grams: amount, editEntryId, productId };
+  const macros = calculateMacros(product, amount);
+  const content = `<form id="entry-form">
+    <div class="notice">${escapeHtml(t("form.productPer100", { name: product.name, value: formatKcal(product.kcalPer100) }))}</div>
+    <button class="text-button" type="button" data-action="entry-choose-product">${escapeText("form.changeProduct")}</button>
+    <div class="field"><label for="entry-grams">${escapeText("form.amount")}</label><input id="entry-grams" name="grams" type="text" inputmode="decimal" data-numeric="true" required value="${escapeHtml(amount)}" /></div>
+    <div id="entry-preview" class="amount-preview">${previewMacros(macros)}</div>
+    <div class="form-actions"><button class="primary-button full" type="submit">${escapeText(editEntryId ? "form.saveEntry" : "form.addToDay")}</button></div>
+  </form>`;
+  modalFrame(t(editEntryId ? "form.editEntry" : "form.amountTitle"), content);
+  document.getElementById("entry-grams")?.focus();
+}
+
+function previewMacros(macros) {
+  return [["unit.kcal", macros.kcal], ["macro.protein", macros.protein], ["macro.fat", macros.fat], ["macro.carbs", macros.carbs]].map(([key, value]) => `<div><span>${escapeText(key)}</span><strong>${formatNumber(value)}</strong></div>`).join("");
+}
+
+function openEditEntry(entry) {
+  const product = state.products.find((item) => item.id === entry.productId) || { id: entry.productId, ...entry.snapshot };
+  openEntryForm(product, entry.grams, entry.id, entry.productId);
+}
+
+async function saveProductFromForm(form) {
+  const formData = new FormData(form);
+  const name = String(formData.get("name") || "").trim();
+  const values = Object.fromEntries(["kcalPer100", "proteinPer100", "fatPer100", "carbsPer100"].map((key) => [key, parseLocalizedNumber(formData.get(key))]));
+  if (!name || Object.values(values).some((value) => value === null || value < 0)) return showToast(t("form.productInvalid"));
+  const existingId = form.dataset.id || null;
+  const duplicate = state.products.find((product) => product.id !== existingId && product.name.trim().toLocaleLowerCase(numberLocale()) === name.toLocaleLowerCase(numberLocale()));
+  if (duplicate) return showToast(t("form.duplicateProduct"));
+  const product = {
+    id: existingId || makeId("product"),
+    name,
+    ...values,
+    sourceNote: String(formData.get("sourceNote") || "").trim(),
+    updatedAt: Date.now(),
+  };
+  await saveProduct(product);
+  const afterSave = form.dataset.afterSave;
+  const previousEntryDraft = state.entryDraft ? { ...state.entryDraft } : null;
+  closeModal();
+  await refreshData();
+  showToast(t(existingId ? "toast.productUpdated" : "toast.productAdded"));
+  if (afterSave === "entry") openEntryForm(product, previousEntryDraft?.grams || 100, previousEntryDraft?.editEntryId || null);
+}
+
+async function saveProduct(product) {
+  const tx = state.db.transaction(["products", "entries"], "readwrite");
+  const done = transactionDone(tx);
+  const productStore = tx.objectStore("products");
+  const entryStore = tx.objectStore("entries");
+  const oldRequest = productStore.get(product.id);
+  oldRequest.onsuccess = () => {
+    const wasExisting = Boolean(oldRequest.result);
+    productStore.put(product);
+    if (!wasExisting) return;
+    const entriesRequest = entryStore.index("productId").getAll(product.id);
+    entriesRequest.onsuccess = () => {
+      for (const entry of entriesRequest.result || []) {
+        entry.snapshot = snapshotForProduct(product);
+        entryStore.put(entry);
+      }
+    };
+  };
+  await done;
+}
+
+async function saveEntryFromForm(form) {
+  const draft = state.entryDraft;
+  if (!draft?.product) return showToast(t("form.selectProductFirst"));
+  const grams = parseLocalizedNumber(new FormData(form).get("grams"));
+  if (grams === null) return showToast(t("form.numberInvalid"));
+  if (grams <= 0) return showToast(t("form.gramsPositive"));
+  const previous = draft.editEntryId ? state.entries.find((entry) => entry.id === draft.editEntryId) : null;
+  const entry = {
+    id: previous?.id || makeId("entry"),
+    date: state.selectedDate,
+    productId: draft.productId || null,
+    grams,
+    snapshot: snapshotForProduct(draft.product),
+    createdAt: previous?.createdAt || Date.now(),
+    updatedAt: Date.now(),
+  };
+  await dbPut("entries", entry);
+  closeModal();
+  await refreshData();
+  showToast(t(previous ? "toast.entryUpdated" : "toast.entryAdded"));
+}
+
+function showToast(message) {
+  toastRoot.textContent = message;
+  toastRoot.classList.add("show");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => toastRoot.classList.remove("show"), 2500);
+}
+
+function shiftSelectedDate(offset) {
+  const date = dateFromKey(state.selectedDate);
+  date.setDate(date.getDate() + offset);
+  state.selectedDate = localDateKey(date);
+  render();
+}
+
+function updateProductList() {
+  const list = document.getElementById("product-list");
+  if (list) list.innerHTML = renderProductCards(filterProducts(state.productQuery));
+}
+
+async function deleteEntryById(id) {
+  const entry = state.entries.find((item) => item.id === id);
+  if (!entry) return;
+  openConfirmation({
+    title: t("confirm.deleteEntryTitle"),
+    message: t("confirm.deleteEntry", { name: entry.snapshot.name, date: readableDate(entry.date) }),
+    confirmLabel: t("form.deleteEntryAria"),
+    onConfirm: async () => {
+      await dbDelete("entries", id);
+      await refreshData();
+      showToast(t("toast.entryDeleted"));
+    },
+  });
+}
+
+async function deleteProductById(id) {
+  const product = state.products.find((item) => item.id === id);
+  if (!product) return;
+  const usedEntries = await dbEntriesForProduct(id);
+  const detail = usedEntries.length
+    ? translateCount(state.language, "confirm.productEntries", usedEntries.length)
+    : t("confirm.productNoEntries");
+  openConfirmation({
+    title: t("confirm.deleteProductTitle"),
+    message: t("confirm.deleteProduct", { name: product.name, detail }),
+    confirmLabel: t("products.delete"),
+    onConfirm: async () => {
+      await dbDelete("products", id);
+      await refreshData();
+      showToast(t("toast.productDeleted"));
+    },
+  });
+}
+
+async function saveSettingsFromForm(form) {
+  const value = String(new FormData(form).get("targetKcal") || "").trim();
+  const targetKcal = value === "" ? null : parseLocalizedNumber(value);
+  if (value !== "" && targetKcal === null) return showToast(t("form.numberInvalid"));
+  if (targetKcal !== null && targetKcal < 0) return showToast(t("form.targetInvalid"));
+  await dbPut("settings", { key: "app", targetKcal, language: state.language, initialized: true });
+  await refreshData();
+  showToast(t(targetKcal === null ? "toast.targetDisabled" : "toast.targetSaved"));
+}
+
+async function changeLanguage(language) {
+  const nextLanguage = language === "en" ? "en" : "uk";
+  if (nextLanguage === state.language) return;
+  const targetInput = document.getElementById("target-kcal");
+  const unsavedTarget = targetInput?.value;
+  await dbPut("settings", { key: "app", targetKcal: state.settings.targetKcal, language: nextLanguage, initialized: true });
+  state.language = nextLanguage;
+  state.settings.language = nextLanguage;
+  render();
+  if (unsavedTarget !== undefined) {
+    const newTargetInput = document.getElementById("target-kcal");
+    if (newTargetInput) newTargetInput.value = unsavedTarget;
+  }
+  showToast(t("settings.languageSaved"));
+}
+
+async function exportBackup() {
+  const [products, entries, settings] = await Promise.all([dbGetAll("products"), dbGetAll("entries"), dbGet("settings", "app")]);
+  const backup = {
+    app: "kbzhv-local-tracker",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    products,
+    entries,
+    settings: {
+      targetKcal: settings?.targetKcal === undefined ? DEFAULT_CALORIE_TARGET : settings.targetKcal,
+      language: settings?.language === "en" ? "en" : "uk",
+    },
+  };
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `kbzhv-backup-${localDateKey()}.json`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  showToast(t("toast.backupReady"));
+}
+
+async function replaceFromBackup(payload) {
+  const data = validateBackup(payload);
+  if (!data.ok) throw new Error(data.problems.join(" "));
+  const tx = state.db.transaction(["products", "entries", "settings"], "readwrite");
+  const done = transactionDone(tx);
+  const products = tx.objectStore("products");
+  const entries = tx.objectStore("entries");
+  const settings = tx.objectStore("settings");
+  products.clear();
+  entries.clear();
+  settings.clear();
+  for (const product of payload.products) products.put({
+    ...product,
+    name: String(product.name).trim(),
+    kcalPer100: Number(product.kcalPer100),
+    proteinPer100: Number(product.proteinPer100),
+    fatPer100: Number(product.fatPer100),
+    carbsPer100: Number(product.carbsPer100),
+    sourceNote: String(product.sourceNote || ""),
+  });
+  for (const entry of payload.entries) entries.put({ ...entry, grams: Number(entry.grams) });
+  settings.put({
+    key: "app",
+    targetKcal: payload.settings.targetKcal === undefined ? DEFAULT_CALORIE_TARGET : payload.settings.targetKcal,
+    language: payload.settings.language === "en" ? "en" : "uk",
+    initialized: true,
+  });
+  await done;
+}
+
+async function importBackupFile(file) {
+  try {
+    const payload = JSON.parse(await file.text());
+    const validation = validateBackup(payload);
+    if (!validation.ok) throw new Error(t("toast.backupInvalid"));
+    openConfirmation({
+      title: t("confirm.restoreTitle"),
+      message: t("confirm.restoreMessage", { products: payload.products.length, entries: payload.entries.length }),
+      confirmLabel: t("confirm.replaceData"),
+      onConfirm: async () => {
+        await replaceFromBackup(payload);
+        await refreshData();
+        showToast(t("toast.backupRestored"));
+      },
+    });
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : t("toast.backupNotRead"));
+  }
+}
+
+function openConfirmation({ title, message, confirmLabel, phrase = "", onConfirm }) {
+  state.confirmation = { phrase, onConfirm };
+  const content = `<p class="muted">${escapeHtml(message)}</p>
+    <form id="confirm-form">
+      ${phrase ? `<div class="field"><label for="confirm-phrase">${escapeHtml(t("confirm.resetPhrase", { phrase }))}</label><input id="confirm-phrase" name="phrase" autocomplete="off" autocapitalize="characters" required /></div>` : ""}
+      <div class="form-actions">
+        <button class="danger-button full" type="submit">${escapeHtml(confirmLabel)}</button>
+        <button class="secondary-button full" type="button" data-action="close-modal">${escapeText("confirm.cancel")}</button>
+      </div>
+    </form>`;
+  modalFrame(title, content);
+  if (phrase) setTimeout(() => document.getElementById("confirm-phrase")?.focus(), 30);
+}
+
+async function executeConfirmation() {
+  const confirmation = state.confirmation;
+  closeModal();
+  if (confirmation?.onConfirm) await confirmation.onConfirm();
+}
+
+function openResetConfirmation() {
+  const phrase = t("confirm.resetPhraseValue");
+  openConfirmation({
+    title: t("confirm.resetTitle"),
+    message: t("confirm.resetMessage"),
+    confirmLabel: t("confirm.resetButton"),
+    phrase,
+    onConfirm: clearAllData,
+  });
+}
+
+async function clearAllData() {
+  const tx = state.db.transaction(["products", "entries", "settings"], "readwrite");
+  const done = transactionDone(tx);
+  tx.objectStore("products").clear();
+  tx.objectStore("entries").clear();
+  tx.objectStore("settings").put({ key: "app", targetKcal: DEFAULT_CALORIE_TARGET, language: "uk", initialized: true });
+  await done;
+  await refreshData();
+  state.language = "uk";
+  showToast(t("toast.dataDeleted"));
+}
+
+function setView(view) {
+  if (!["today", "products", "history", "settings"].includes(view)) return;
+  state.view = view;
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+document.addEventListener("click", async (event) => {
+  const navButton = event.target.closest("[data-view]");
+  if (navButton) {
+    const nextView = navButton.dataset.view;
+    if (nextView === "today") state.selectedDate = localDateKey();
+    setView(nextView);
+    return;
+  }
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const { action, id } = button.dataset;
+  try {
+    if (action === "close-modal" || (action === "backdrop-close" && event.target === button)) closeModal();
+    else if (action === "date-step") shiftSelectedDate(Number(button.dataset.step));
+    else if (action === "go-today") { state.selectedDate = localDateKey(); render(); }
+    else if (action === "add-entry") openEntryPicker();
+    else if (action === "new-product") openProductModal();
+    else if (action === "edit-product") openProductModal(state.products.find((product) => product.id === id));
+    else if (action === "delete-product") await deleteProductById(id);
+    else if (action === "edit-entry") { const entry = state.entries.find((item) => item.id === id); if (entry) openEditEntry(entry); }
+    else if (action === "delete-entry") await deleteEntryById(id);
+    else if (action === "picker-select") {
+      const product = state.products.find((item) => item.id === id);
+      if (product) openEntryForm(product, state.entryDraft?.grams || 100, state.entryDraft?.editEntryId || null, product.id);
+    } else if (action === "picker-new-product") openProductModal(null, "entry");
+    else if (action === "entry-choose-product") openEntryPicker(state.entryDraft?.editEntryId || null, "", state.entryDraft?.grams || null);
+    else if (action === "history-open-date") {
+      const input = document.getElementById("history-date");
+      if (input?.value) { state.selectedDate = input.value; setView("today"); }
+    } else if (action === "open-history-day") { state.selectedDate = button.dataset.date; setView("today"); }
+    else if (action === "history-more") { state.historyLimit += 60; render(); }
+    else if (action === "export-backup") await exportBackup();
+    else if (action === "import-open") document.getElementById("backup-file")?.click();
+    else if (action === "reset-open") openResetConfirmation();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : t("error.cannotSave"));
+  }
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.id === "product-search") {
+    state.productQuery = event.target.value;
+    updateProductList();
+  } else if (event.target.id === "entry-product-search") {
+    renderPickerResults(event.target.value);
+  } else if (event.target.id === "entry-grams" && state.entryDraft?.product) {
+    const parsedAmount = parseLocalizedNumber(event.target.value);
+    state.entryDraft.grams = parsedAmount ?? event.target.value;
+    const preview = document.getElementById("entry-preview");
+    if (preview) preview.innerHTML = previewMacros(calculateMacros(state.entryDraft.product, parsedAmount !== null && parsedAmount > 0 ? parsedAmount : 0));
+  }
+});
+
+document.addEventListener("change", async (event) => {
+  if (event.target.id === "selected-date" && event.target.value) {
+    state.selectedDate = event.target.value;
+    render();
+  } else if (event.target.id === "language-select") {
+    await changeLanguage(event.target.value);
+  } else if (event.target.id === "backup-file" && event.target.files?.[0]) {
+    await importBackupFile(event.target.files[0]);
+    event.target.value = "";
+  }
+});
+
+document.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    if (form.id === "product-form") await saveProductFromForm(form);
+    else if (form.id === "entry-form") await saveEntryFromForm(form);
+    else if (form.id === "settings-form") await saveSettingsFromForm(form);
+    else if (form.id === "confirm-form") {
+      if (state.confirmation?.phrase && new FormData(form).get("phrase") !== state.confirmation.phrase) {
+        showToast(t("confirm.wrongPhrase"));
+        return;
+      }
+      await executeConfirmation();
+    }
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : t("error.cannotSave"));
+  }
+});
+
+window.addEventListener("online", render);
+window.addEventListener("offline", render);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && modalRoot.innerHTML) closeModal();
+});
+
+async function start() {
+  try {
+    await initializeStorage();
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      try {
+        const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+        await navigator.serviceWorker.ready;
+        state.offlineReady = Boolean(registration.active || registration.waiting || navigator.serviceWorker.controller);
+        if (state.view === "today") render();
+      } catch {
+        state.offlineReady = false;
+      }
+    }
+  } catch (error) {
+    state.loadError = error instanceof Error ? error.message : t("error.startup");
+    render();
+  }
+}
+
+start();
