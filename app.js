@@ -53,6 +53,10 @@ function formatDate(key, short = false) {
   return new Intl.DateTimeFormat(numberLocale(), options).format(dateFromKey(key));
 }
 
+function dateFieldLabel(key) {
+  return new Intl.DateTimeFormat(numberLocale(), { day: "numeric", month: "short", year: "numeric" }).format(dateFromKey(key));
+}
+
 function localDateKey(date = new Date()) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -248,6 +252,9 @@ function render() {
 function renderToday() {
   const entries = entriesOn(state.selectedDate);
   const totals = totalMacros(entries);
+  const kcalText = formatKcal(totals.kcal);
+  const kcalDigits = (kcalText.match(/\d/g) || []).length;
+  const kcalFontSize = Math.max(32, 68 - Math.max(0, kcalDigits - 3) * 8);
   const target = state.settings.targetKcal;
   const difference = targetDifference(totals.kcal, target);
   const sign = goalStatus(totals.kcal, target, entries.length > 0);
@@ -257,18 +264,18 @@ function renderToday() {
   const dayTitle = state.selectedDate === localDateKey() ? t("today.title") : readableDate(state.selectedDate);
   return `<section class="screen">
     <header class="screen-header">
-      <div><div class="eyebrow">${escapeText("today.eyebrow")}</div><h1>${escapeHtml(dayTitle)}</h1></div>
+      <div><h1>${escapeHtml(dayTitle)}</h1></div>
       <span class="online-indicator ${navigator.onLine ? "" : "offline"}">${escapeText(navigator.onLine ? (state.offlineReady ? "connection.ready" : "connection.online") : "connection.offline")}</span>
     </header>
     <div class="date-switcher" role="group" aria-label="${escapeText("aria.datePicker")}">
       <button class="icon-button" type="button" data-action="date-step" data-step="-1" aria-label="${escapeText("aria.previousDay")}">${icon("left")}</button>
-      <input id="selected-date" type="date" value="${escapeHtml(state.selectedDate)}" aria-label="${escapeText("aria.datePicker")}" />
+      ${renderDateField("selected-date", state.selectedDate, "aria.datePicker")}
       <button class="icon-button" type="button" data-action="date-step" data-step="1" aria-label="${escapeText("aria.nextDay")}">${icon("right")}</button>
       <button class="quiet-button" type="button" data-action="go-today">${escapeText("aria.goToday")}</button>
     </div>
     <div class="calorie-card">
       <div class="calorie-top">
-        <div><div class="eyebrow">${escapeText("today.calories")}</div><div class="calorie-value"><strong>${formatKcal(totals.kcal)}</strong><span>${escapeText("unit.kcal")}</span></div></div>
+        <div><div class="metric-label">${escapeText("today.calories")}</div><div class="calorie-value" style="--kcal-size:${kcalFontSize}px"><strong>${kcalText}</strong><span>${escapeText("unit.kcal")}</span></div></div>
         <span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText(sign ? "aria.dailyStatus" : "aria.noEntries")}">${sign || "·"}</span>
       </div>
       ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatKcal(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatKcal(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
@@ -287,13 +294,22 @@ function macroCard(labelKey, value) {
   return `<div class="macro-card"><span>${escapeText(labelKey)}</span><strong>${formatNumber(value)} <small>${escapeText("unit.grams")}</small></strong></div>`;
 }
 
+function macroTriplet(protein, fat, carbs) {
+  const grams = escapeText("unit.grams");
+  return `${escapeText("macro.proteinShort")} ${formatNumber(protein)} ${grams} · ${escapeText("macro.fatShort")} ${formatNumber(fat)} ${grams} · ${escapeText("macro.carbsShort")} ${formatNumber(carbs)} ${grams}`;
+}
+
+function renderDateField(id, date, labelKey) {
+  return `<div class="date-field"><span class="date-field-label" aria-hidden="true">${escapeHtml(dateFieldLabel(date))}</span><input id="${id}" type="date" value="${escapeHtml(date)}" aria-label="${escapeText(labelKey)}" /></div>`;
+}
+
 function renderEntryCard(entry) {
   const macros = calculateMacros(entry.snapshot, entry.grams);
   return `<article class="entry-card">
     <div>
       <div class="entry-title">${escapeHtml(entry.snapshot.name)}</div>
       <div class="entry-subtitle">${formatNumber(entry.grams)} ${escapeText("unit.grams")}</div>
-      <div class="entry-macros">${escapeText("macro.proteinShort")} ${formatNumber(macros.protein)} · ${escapeText("macro.fatShort")} ${formatNumber(macros.fat)} · ${escapeText("macro.carbsShort")} ${formatNumber(macros.carbs)}</div>
+      <div class="entry-macros">${macroTriplet(macros.protein, macros.fat, macros.carbs)}</div>
     </div>
     <div><div class="entry-calories">${formatKcal(macros.kcal)} ${escapeText("unit.kcal")}</div>
       <div class="entry-actions">
@@ -307,7 +323,7 @@ function renderEntryCard(entry) {
 function renderProducts() {
   const products = filterProducts(state.productQuery);
   return `<section class="screen">
-    <header class="screen-header"><div><div class="eyebrow">${escapeText("products.eyebrow")}</div><h1>${escapeText("products.title")}</h1></div><button class="primary-button" type="button" data-action="new-product">${icon("plus", 17)} ${escapeText("products.add")}</button></header>
+    <header class="screen-header"><div><h1>${escapeText("products.title")}</h1></div><button class="primary-button" type="button" data-action="new-product">${icon("plus", 17)} ${escapeText("products.add")}</button></header>
     <input class="search-field" id="product-search" type="search" aria-label="${escapeText("aria.productSearch")}" placeholder="${escapeText("products.search")}" value="${escapeHtml(state.productQuery)}" autocomplete="off" />
     <div id="product-list" class="product-list">${renderProductCards(products)}</div>
     <p class="muted tiny">${escapeText("products.per100Hint")}</p>
@@ -323,7 +339,7 @@ function filterProducts(query) {
 function renderProductCards(products) {
   if (!products.length) return `<div class="empty-state"><strong>${escapeText(state.products.length ? "products.notFound" : "products.empty")}</strong><span>${escapeText(state.products.length ? "products.trySearch" : "products.addFirst")}</span></div>`;
   return products.map((product) => `<article class="product-card">
-    <div><h3>${escapeHtml(product.name)}</h3><div class="product-meta">${escapeText("macro.proteinShort")} ${formatNumber(product.proteinPer100)} · ${escapeText("macro.fatShort")} ${formatNumber(product.fatPer100)} · ${escapeText("macro.carbsShort")} ${formatNumber(product.carbsPer100)} ${escapeText("unit.grams")} / 100 ${escapeText("unit.grams")}</div>${product.sourceNote ? `<div class="product-note">${escapeHtml(translatedSeedNote(state.language, product.sourceNote))}</div>` : ""}</div>
+    <div><h3>${escapeHtml(product.name)}</h3><div class="product-meta">${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100)} / 100 ${escapeText("unit.grams")}</div>${product.sourceNote ? `<div class="product-note">${escapeHtml(translatedSeedNote(state.language, product.sourceNote))}</div>` : ""}</div>
     <div><div class="product-energy">${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")}</div><div class="entry-actions">
       <button class="mini-action" type="button" data-action="edit-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.edit")}">${icon("edit", 17)}</button>
       <button class="mini-action" type="button" data-action="delete-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.delete")}">${icon("delete", 17)}</button>
@@ -340,14 +356,14 @@ function renderHistory() {
   const days = [...grouped.entries()].map(([date, entries]) => ({ date, entries, totals: totalMacros(entries) })).sort((a, b) => b.date.localeCompare(a.date));
   const visible = days.slice(0, state.historyLimit);
   return `<section class="screen">
-    <header class="screen-header"><div><div class="eyebrow">${escapeText("history.eyebrow")}</div><h1>${escapeText("history.title")}</h1></div><span class="muted tiny">${escapeHtml(translateCount(state.language, "history.days", days.length))}</span></header>
-    <div class="date-switcher history-date-switcher"><span></span><input id="history-date" type="date" value="${escapeHtml(state.selectedDate)}" aria-label="${escapeText("aria.historyDate")}" /><span></span><button class="quiet-button" type="button" data-action="history-open-date">${escapeText("history.open")}</button></div>
+    <header class="screen-header"><div><h1>${escapeText("history.title")}</h1></div><span class="muted tiny">${escapeHtml(translateCount(state.language, "history.days", days.length))}</span></header>
+    <div class="date-switcher history-date-switcher" role="group" aria-label="${escapeText("aria.datePicker")}">${renderDateField("history-date", state.selectedDate, "aria.historyDate")}<button class="quiet-button" type="button" data-action="history-open-date">${escapeText("history.open")}</button></div>
     ${visible.length ? `<div class="history-list">${visible.map((day) => {
       const sign = goalStatus(day.totals.kcal, state.settings.targetKcal, true);
       const difference = targetDifference(day.totals.kcal, state.settings.targetKcal);
       const delta = difference === null ? t("history.noTarget") : difference === 0 ? t("history.atTarget") : difference > 0 ? t("history.aboveTarget", { value: `${formatKcal(difference)} ${t("unit.kcal")}` }) : t("history.belowTarget", { value: `${formatKcal(Math.abs(difference))} ${t("unit.kcal")}` });
       return `<button class="history-card ${day.date === state.selectedDate ? "selected" : ""}" type="button" data-action="open-history-day" data-date="${escapeHtml(day.date)}">
-        <div><div class="history-date">${escapeHtml(readableDate(day.date, true))}</div><div class="history-detail">${escapeText("macro.proteinShort")} ${formatNumber(day.totals.protein)} · ${escapeText("macro.fatShort")} ${formatNumber(day.totals.fat)} · ${escapeText("macro.carbsShort")} ${formatNumber(day.totals.carbs)} ${escapeText("unit.grams")} · ${escapeHtml(delta)}</div></div>
+        <div><div class="history-date">${escapeHtml(readableDate(day.date, true))}</div><div class="history-detail">${macroTriplet(day.totals.protein, day.totals.fat, day.totals.carbs)} · ${escapeHtml(delta)}</div></div>
         <div class="history-kcal">${formatKcal(day.totals.kcal)} ${escapeText("unit.kcal")}</div><span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText("aria.dailyStatus")}">${sign || "·"}</span>
       </button>`;
     }).join("")}</div>${days.length > visible.length ? `<button class="secondary-button full" type="button" data-action="history-more">${escapeText("history.showMore")}</button>` : ""}` : `<div class="empty-state"><strong>${escapeText("history.emptyTitle")}</strong><span>${escapeText("history.emptyBody")}</span></div>`}
@@ -358,7 +374,7 @@ function renderSettings() {
   const target = state.settings.targetKcal;
   const installed = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
   return `<section class="screen">
-    <header class="screen-header"><div><div class="eyebrow">${escapeText("settings.eyebrow")}</div><h1>${escapeText("settings.title")}</h1></div></header>
+    <header class="screen-header"><div><h1>${escapeText("settings.title")}</h1></div></header>
     <div class="settings-card language-card">
       <h2>${escapeText("settings.languageHeading")}</h2>
       <div class="field"><label for="language-select">${escapeText("settings.languageLabel")}</label><select id="language-select" name="language"><option value="uk" ${state.language === "uk" ? "selected" : ""}>${escapeText("settings.ukrainian")}</option><option value="en" ${state.language === "en" ? "selected" : ""}>${escapeText("settings.english")}</option></select></div>
@@ -378,14 +394,12 @@ function renderSettings() {
         <input id="backup-file" class="file-input" type="file" accept="application/json,.json" aria-label="${escapeText("settings.restore")}" />
       </div>
     </div>
-    <div class="settings-card">
+    <div class="settings-card data-card">
       <h2>${escapeText("settings.dataHeading")}</h2>
       <p>${escapeText("settings.dataDescription")}</p>
-      <div class="divider"></div>
       <button class="danger-button" type="button" data-action="reset-open">${escapeText("settings.deleteAll")}</button>
     </div>
-    <div class="notice">${escapeText(installed ? "settings.installed" : "settings.installHint")} ${escapeText("settings.httpsHint")}</div>
-    <p class="muted tiny">${escapeText("settings.noEntryStatus")}</p>
+    <div class="notice">${escapeText(installed ? "settings.installed" : "settings.installHint")}</div>
   </section>`;
 }
 
@@ -410,7 +424,6 @@ function openProductModal(product = null, afterSave = null) {
       <div class="field"><label for="product-carbs">${escapeText("form.carbs")}</label><input id="product-carbs" name="carbsPer100" type="text" inputmode="decimal" data-numeric="true" required value="${product ? escapeHtml(product.carbsPer100) : ""}" /></div>
     </div>
     <div class="field"><label for="product-note">${escapeText("form.source")}</label><input id="product-note" name="sourceNote" maxlength="160" placeholder="${escapeText("form.sourcePlaceholder")}" value="${escapeHtml(product?.sourceNote || "")}" /></div>
-    <p class="muted tiny">${escapeText("form.productHelp")}</p>
     <div class="form-actions"><button class="primary-button full" type="submit">${escapeText(editing ? "form.saveChanges" : "form.addProduct")}</button></div>
   </form>`;
   modalFrame(t(editing ? "form.editProduct" : "form.newProduct"), content);
@@ -433,7 +446,7 @@ function renderPickerResults(query = "") {
   if (!target) return;
   const normalized = String(query || "").trim().toLocaleLowerCase(numberLocale());
   const products = state.products.filter((product) => !normalized || product.name.toLocaleLowerCase(numberLocale()).includes(normalized));
-  target.innerHTML = products.length ? products.map((product) => `<button class="picker-option" type="button" data-action="picker-select" data-id="${escapeHtml(product.id)}"><span><strong>${escapeHtml(product.name)}</strong><small>${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")} · ${escapeText("macro.proteinShort")} ${formatNumber(product.proteinPer100)} · ${escapeText("macro.fatShort")} ${formatNumber(product.fatPer100)} · ${escapeText("macro.carbsShort")} ${formatNumber(product.carbsPer100)} / 100 ${escapeText("unit.grams")}</small></span>${icon("right", 17)}</button>`).join("") : `<div class="empty-state"><strong>${escapeText("form.notFoundProduct")}</strong><span>${escapeText("form.addProductToBase")}</span></div>`;
+  target.innerHTML = products.length ? products.map((product) => `<button class="picker-option" type="button" data-action="picker-select" data-id="${escapeHtml(product.id)}"><span><strong>${escapeHtml(product.name)}</strong><small>${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")} · ${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100)} / 100 ${escapeText("unit.grams")}</small></span>${icon("right", 17)}</button>`).join("") : `<div class="empty-state"><strong>${escapeText("form.notFoundProduct")}</strong><span>${escapeText("form.addProductToBase")}</span></div>`;
 }
 
 function openEntryForm(product, grams = 100, editEntryId = null, productId = product.id || null) {
@@ -453,7 +466,7 @@ function openEntryForm(product, grams = 100, editEntryId = null, productId = pro
 }
 
 function previewMacros(macros) {
-  return [["unit.kcal", macros.kcal], ["macro.protein", macros.protein], ["macro.fat", macros.fat], ["macro.carbs", macros.carbs]].map(([key, value]) => `<div><span>${escapeText(key)}</span><strong>${formatNumber(value)}</strong></div>`).join("");
+  return [["unit.kcal", macros.kcal, "unit.kcal"], ["macro.protein", macros.protein, "unit.grams"], ["macro.fat", macros.fat, "unit.grams"], ["macro.carbs", macros.carbs, "unit.grams"]].map(([key, value, unit]) => `<div><span>${escapeText(key)}</span><strong>${formatNumber(value)} ${escapeText(unit)}</strong></div>`).join("");
 }
 
 function openEditEntry(entry) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "kbzhv-shell-v5";
+const CACHE_NAME = "kbzhv-shell-v8";
 const SHELL = [
   "./",
   "./index.html",
