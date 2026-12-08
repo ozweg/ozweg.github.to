@@ -831,6 +831,12 @@ document.addEventListener("submit", async (event) => {
 
 window.addEventListener("online", render);
 window.addEventListener("offline", render);
+const preventNativeZoomGesture = (event) => {
+  if (event.cancelable) event.preventDefault();
+};
+for (const gestureName of ["gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(gestureName, preventNativeZoomGesture, { capture: true, passive: false });
+}
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && modalRoot.innerHTML) closeModal();
 });

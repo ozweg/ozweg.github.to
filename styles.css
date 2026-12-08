@@ -17,8 +17,8 @@
 }
 
 * { box-sizing: border-box; }
-html { width: 100%; min-height: 100%; overflow-x: clip; background: var(--bg); }
-body { width: 100%; min-width: 320px; min-height: 100vh; margin: 0; overflow-x: clip; color: var(--text); background: var(--bg); }
+html { width: 100%; min-height: 100%; overflow-x: clip; background: var(--bg); touch-action: pan-x pan-y; }
+body { width: 100%; min-width: 320px; min-height: 100vh; margin: 0; overflow-x: clip; color: var(--text); background: var(--bg); touch-action: pan-x pan-y; }
 button, input, select { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
