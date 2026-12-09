@@ -1,4 +1,3 @@
-export const DEFAULT_CALORIE_TARGET = 4000;
 export const DEFAULT_GOAL_MODE = "surplus";
 export const DEFAULT_GOAL_PERCENT = 10;
 export const GOAL_MODES = Object.freeze(["deficit", "maintenance", "surplus"]);
@@ -6,7 +5,7 @@ export const ACTIVITY_FACTORS = Object.freeze([1.2, 1.35, 1.5, 1.65, 1.8]);
 
 export function defaultAppSettings() {
   return {
-    targetKcal: DEFAULT_CALORIE_TARGET,
+    targetKcal: null,
     language: "uk",
     mode: DEFAULT_GOAL_MODE,
     goalPercent: DEFAULT_GOAL_PERCENT,
@@ -144,6 +143,14 @@ export function calculateCaloriePlan(profile = {}, settings = {}) {
     mode,
     goalPercent: percent,
   };
+}
+
+export function deriveDailyTarget(profile = {}, settings = {}) {
+  const plan = calculateCaloriePlan(profile, settings);
+  if (plan) return plan.calculatedTargetKcal;
+  const maintenanceKcal = effectiveMaintenanceKcal(settings);
+  if (maintenanceKcal === null) return null;
+  return calculateCaloriePlan({}, { ...settings, manualMaintenanceKcal: maintenanceKcal })?.calculatedTargetKcal ?? null;
 }
 
 export function previousSevenDateKeys(todayKey) {

@@ -1,6 +1,5 @@
 import {
   ACTIVITY_FACTORS,
-  DEFAULT_CALORIE_TARGET,
   DEFAULT_GOAL_PERCENT,
   GOAL_MODES,
   SEED_PRODUCTS,
@@ -9,6 +8,7 @@ import {
   calculateMacros,
   createDaySnapshot,
   defaultAppSettings,
+  deriveDailyTarget,
   effectiveMaintenanceKcal,
   goalStatus,
   parseLocalizedNumber,
@@ -42,6 +42,7 @@ const state = {
   confirmation: null,
   offlineReady: false,
   toastTimer: null,
+  manualMaintenanceTimer: null,
   loadError: "",
 };
 
@@ -212,6 +213,9 @@ async function refreshData() {
     dbGet("settings", "app"),
   ]);
   const settings = normalizeSettings(storedSettings);
+  if (storedSettings && (storedSettings.targetKcal !== settings.targetKcal || storedSettings.calculatedTargetKcal !== settings.calculatedTargetKcal)) {
+    await dbPut("settings", { ...settings, key: "app", initialized: true });
+  }
   const snapshotsByDate = new Map(daySnapshots.map((snapshot) => [snapshot.date, snapshot]));
   const missingDates = [...new Set(entries.map((entry) => entry.date))].filter((date) => !snapshotsByDate.has(date));
   if (missingDates.length) {
@@ -238,10 +242,9 @@ function normalizeSettings(stored = {}) {
   const goalPercent = Number.isInteger(stored.goalPercent) && stored.goalPercent >= 5 && stored.goalPercent <= 20
     ? stored.goalPercent
     : defaults.goalPercent;
-  return {
+  const settings = {
     ...defaults,
     ...stored,
-    targetKcal: stored.targetKcal === undefined || stored.targetKcal === "" ? defaults.targetKcal : stored.targetKcal,
     language: stored.language === "en" ? "en" : "uk",
     mode: GOAL_MODES.includes(stored.mode) ? stored.mode : defaults.mode,
     goalPercent,
@@ -250,6 +253,19 @@ function normalizeSettings(stored = {}) {
     calculatedTargetKcal: stored.calculatedTargetKcal ?? null,
     calculator: { ...defaults.calculator, ...(stored.calculator || {}) },
   };
+  const plan = calculateCaloriePlan(settings.calculator, settings);
+  const currentTarget = derivedTargetFor(settings, plan);
+  return {
+    ...settings,
+    calculatedMaintenanceKcal: plan?.calculatedMaintenanceKcal ?? settings.calculatedMaintenanceKcal,
+    targetKcal: currentTarget,
+    calculatedTargetKcal: currentTarget,
+  };
+}
+
+function derivedTargetFor(settings, existingPlan = null) {
+  const plan = existingPlan || calculateCaloriePlan(settings.calculator, settings);
+  return plan?.calculatedTargetKcal ?? deriveDailyTarget(settings.calculator, settings);
 }
 
 function entriesOn(date) {
@@ -327,9 +343,9 @@ function renderToday() {
       </div>
       ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatKcal(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatKcal(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
         <div class="calorie-foot"><span>${escapeText("today.targetLabel", { value: formatKcal(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
-    </div>
-    <div class="macro-grid" aria-label="${escapeText("aria.macroSummary")}">
-      ${macroCard("macro.protein", totals.protein)}${macroCard("macro.fat", totals.fat)}${macroCard("macro.carbs", totals.carbs)}
+      <div class="macro-grid" aria-label="${escapeText("aria.macroSummary")}">
+        ${macroCard("macro.protein", totals.protein)}${macroCard("macro.fat", totals.fat)}${macroCard("macro.carbs", totals.carbs)}
+      </div>
     </div>
     <div class="section-heading"><h2>${escapeText("today.entryHeading")}</h2><span class="muted tiny">${escapeHtml(translateCount(state.language, "today.entryCount", entries.length))}</span></div>
     ${entries.length ? `<div class="entry-list">${entries.map((entry) => renderEntryCard(entry)).join("")}</div>` : `<div class="empty-state"><strong>${escapeText("today.emptyTitle")}</strong><span>${escapeText("today.emptyBody")}</span></div>`}
@@ -437,8 +453,23 @@ function renderWeeklyCard(week) {
   </section>`;
 }
 
+function renderCustomSelect({ id, name, labelKey, value, options }) {
+  const selected = options.find(([optionValue]) => optionValue === value) || options[0];
+  return `<div class="field custom-select-field">
+    <label id="${id}-label">${escapeText(labelKey)}</label>
+    <div class="custom-select" data-custom-select="${id}">
+      <input id="${id}" type="hidden" name="${name}" value="${escapeHtml(selected[0])}" />
+      <button class="select-trigger" type="button" data-select-toggle aria-haspopup="listbox" aria-expanded="false" aria-labelledby="${id}-label ${id}-current">
+        <span id="${id}-current" data-select-current>${escapeText(selected[1])}</span><span class="select-chevron" aria-hidden="true">⌄</span>
+      </button>
+      <div class="select-menu" role="listbox" aria-labelledby="${id}-label" hidden>
+        ${options.map(([optionValue, optionLabel]) => `<button class="select-option" type="button" role="option" aria-selected="${optionValue === selected[0]}" data-select-option data-value="${escapeHtml(optionValue)}">${escapeText(optionLabel)}</button>`).join("")}
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderSettings() {
-  const target = state.settings.targetKcal;
   const installed = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
   const calculator = state.settings.calculator;
   const bmr = calculateBmr(calculator);
@@ -457,27 +488,21 @@ function renderSettings() {
   const connectionKey = navigator.onLine ? (state.offlineReady ? "connection.ready" : "connection.online") : "connection.offline";
   return `<section class="screen">
     <header class="screen-header"><div><h1>${escapeText("settings.title")}</h1></div></header>
-    <div class="settings-card language-card">
-      <h2>${escapeText("settings.languageHeading")}</h2>
-      <div class="field"><label for="language-select">${escapeText("settings.languageLabel")}</label><select id="language-select" name="language"><option value="uk" ${state.language === "uk" ? "selected" : ""}>${escapeText("settings.ukrainian")}</option><option value="en" ${state.language === "en" ? "selected" : ""}>${escapeText("settings.english")}</option></select></div>
-    </div>
     <form id="settings-form" class="settings-card">
       <h2>${escapeText("settings.goalHeading")}</h2>
       <p>${escapeText("settings.goalDescription")}</p>
-      <div class="field"><label for="target-kcal">${escapeText("settings.goalLabel")}</label><input id="target-kcal" name="targetKcal" type="text" inputmode="decimal" autocomplete="off" placeholder="${escapeText("settings.noGoalPlaceholder")}" value="${target === null ? "" : escapeHtml(String(target))}" /></div>
-      <div class="field"><label for="goal-mode">${escapeText("calculator.modeLabel")}</label><select id="goal-mode" name="mode"><option value="deficit" ${state.settings.mode === "deficit" ? "selected" : ""}>${escapeText("calculator.mode.deficit")}</option><option value="maintenance" ${state.settings.mode === "maintenance" ? "selected" : ""}>${escapeText("calculator.mode.maintenance")}</option><option value="surplus" ${state.settings.mode === "surplus" ? "selected" : ""}>${escapeText("calculator.mode.surplus")}</option></select></div>
+      ${renderCustomSelect({ id: "goal-mode", name: "mode", labelKey: "calculator.modeLabel", value: state.settings.mode, options: [["deficit", "calculator.mode.deficit"], ["maintenance", "calculator.mode.maintenance"], ["surplus", "calculator.mode.surplus"]] })}
       <div class="field goal-percent" ${goalPercentageHidden}><label for="goal-percent">${escapeText("calculator.percentLabel")} <output id="goal-percent-value">${state.settings.goalPercent}%</output></label><input id="goal-percent" name="goalPercent" type="range" min="5" max="20" step="1" value="${state.settings.goalPercent}" /></div>
-      <button class="secondary-button full" type="submit">${escapeText("settings.saveGoal")}</button>
     </form>
     <section class="settings-card calculator-card">
       <h2>${escapeText("calculator.title")}</h2>
       <p>${escapeText("calculator.description")}</p>
       <form id="calculator-form">
         <div class="field-grid">
-          <div class="field"><label for="calculator-sex">${escapeText("calculator.sex")}</label><select id="calculator-sex" name="sex"><option value="" ${!calculator.sex ? "selected" : ""}>${escapeText("calculator.notSet")}</option><option value="male" ${calculator.sex === "male" ? "selected" : ""}>${escapeText("calculator.male")}</option><option value="female" ${calculator.sex === "female" ? "selected" : ""}>${escapeText("calculator.female")}</option></select></div>
           <div class="field"><label for="calculator-age">${escapeText("calculator.age")}</label><input id="calculator-age" name="age" type="text" inputmode="numeric" autocomplete="off" value="${calculator.age === null ? "" : escapeHtml(String(calculator.age))}" /></div>
           <div class="field"><label for="calculator-height">${escapeText("calculator.height")}</label><input id="calculator-height" name="heightCm" type="text" inputmode="decimal" autocomplete="off" value="${calculator.heightCm === null ? "" : escapeHtml(String(calculator.heightCm))}" /></div>
           <div class="field"><label for="calculator-weight">${escapeText("calculator.weight")}</label><input id="calculator-weight" name="weightKg" type="text" inputmode="decimal" autocomplete="off" value="${calculator.weightKg === null ? "" : escapeHtml(String(calculator.weightKg))}" /></div>
+          ${renderCustomSelect({ id: "calculator-sex", name: "sex", labelKey: "calculator.sex", value: calculator.sex || "", options: [["", "calculator.notSet"], ["male", "calculator.male"], ["female", "calculator.female"]] })}
         </div>
         <div class="field activity-field">
           <label for="activity-level">${escapeText("calculator.activityLabel")}</label>
@@ -504,12 +529,13 @@ function renderSettings() {
           </div>
         </div>
         <p class="muted tiny">${escapeText("calculator.recalculateHelp")}</p>
-        <div class="form-actions">
-          <button class="secondary-button full" type="submit">${escapeText("calculator.recalculate")}</button>
-          <button class="secondary-button full" type="button" data-action="apply-calculated-target" ${calculatedTarget === null ? "disabled" : ""}>${escapeText("calculator.applyCalculatedTarget")}</button>
-        </div>
+        <div class="form-actions"><button class="secondary-button full" type="submit">${escapeText("calculator.recalculate")}</button></div>
       </form>
     </section>
+    <div class="settings-card language-card">
+      <h2>${escapeText("settings.languageHeading")}</h2>
+      ${renderCustomSelect({ id: "language-select", name: "language", labelKey: "settings.languageLabel", value: state.language, options: [["uk", "settings.ukrainian"], ["en", "settings.english"]] })}
+    </div>
     <div class="settings-card">
       <h2>${escapeText("settings.backupHeading")}</h2>
       <p>${escapeText("settings.backupDescription")}</p>
@@ -539,9 +565,52 @@ function recommendationCard(labelKey, value) {
   return `<div><span>${escapeText(labelKey)}</span><strong>${value === null ? "—" : `${formatNumber(value)} ${escapeText("unit.grams")}`}</strong></div>`;
 }
 
+function updateCalculatorValues(calculator, plan, settings) {
+  const bmr = calculateBmr(calculator);
+  const calculatedMaintenance = plan?.calculatedMaintenanceKcal ?? settings.calculatedMaintenanceKcal;
+  const effectiveMaintenance = effectiveMaintenanceKcal(settings);
+  const target = settings.targetKcal;
+  const results = [...document.querySelectorAll(".calculator-results strong")];
+  [bmr, calculatedMaintenance, effectiveMaintenance, target].forEach((value, index) => {
+    if (results[index]) results[index].textContent = value === null ? "—" : `${formatKcal(value)} ${t("unit.kcal")}`;
+  });
+  const weight = calculator.weightKg === null ? null : Number(calculator.weightKg);
+  const recommendations = [
+    weight === null ? null : 2 * weight,
+    weight,
+    target === null || weight === null ? null : Math.round((Number(target) - 2 * weight * 4 - weight * 9) / 4),
+  ];
+  document.querySelectorAll(".recommendation-grid strong").forEach((element, index) => {
+    const value = recommendations[index];
+    element.textContent = value === null || value === undefined ? "—" : `${formatNumber(value)} ${t("unit.grams")}`;
+  });
+  const supportSummary = document.querySelector(".manual-support > p");
+  if (supportSummary) supportSummary.textContent = `${t("calculator.calculatedMaintenance")} · ${calculatedMaintenance === null ? "—" : `${formatKcal(calculatedMaintenance)} ${t("unit.kcal")}`}`;
+}
+
 function updateGoalModePresentation(mode) {
   const percentageField = document.querySelector(".goal-percent");
   if (percentageField) percentageField.hidden = mode === "maintenance";
+}
+
+function closeCustomSelects(except = null) {
+  document.querySelectorAll(".custom-select.is-open").forEach((select) => {
+    if (select === except) return;
+    select.classList.remove("is-open");
+    select.querySelector("[data-select-toggle]")?.setAttribute("aria-expanded", "false");
+    const menu = select.querySelector(".select-menu");
+    if (menu) menu.hidden = true;
+  });
+}
+
+function setCustomSelectValue(select, value) {
+  if (!select) return;
+  const input = select.querySelector('input[type="hidden"]');
+  const option = [...select.querySelectorAll("[data-select-option]")].find((item) => item.dataset.value === String(value));
+  if (!input || !option) return;
+  input.value = option.dataset.value;
+  select.querySelector("[data-select-current]").textContent = option.textContent;
+  select.querySelectorAll("[data-select-option]").forEach((item) => item.setAttribute("aria-selected", String(item === option)));
 }
 
 function closeModal() {
@@ -752,31 +821,43 @@ async function deleteProductById(id) {
 }
 
 async function saveSettingsFromForm(form) {
+  const calculatorForm = document.getElementById("calculator-form");
+  const calculatorDraft = calculatorForm ? Object.fromEntries([...new FormData(calculatorForm).entries()]) : null;
+  const manualSupportOpen = document.querySelector(".manual-support")?.open || false;
   const formData = new FormData(form);
-  const value = String(formData.get("targetKcal") || "").trim();
-  const targetKcal = value === "" ? null : parseLocalizedNumber(value);
-  if (value !== "" && targetKcal === null) return showToast(t("form.numberInvalid"));
-  if (targetKcal !== null && targetKcal < 0) return showToast(t("form.targetInvalid"));
   const mode = String(formData.get("mode") || "");
   const goalPercent = Number(formData.get("goalPercent"));
   if (!GOAL_MODES.includes(mode) || (mode !== "maintenance" && (!Number.isInteger(goalPercent) || goalPercent < 5 || goalPercent > 20))) return showToast(t("form.settingsInvalid"));
   const nextGoalPercent = mode === "maintenance" ? state.settings.goalPercent : goalPercent;
-  const calculationChanged = mode !== state.settings.mode || nextGoalPercent !== state.settings.goalPercent;
+  const nextSettings = { ...state.settings, mode, goalPercent: nextGoalPercent };
+  const targetKcal = derivedTargetFor(nextSettings);
   await dbPut("settings", {
+    ...nextSettings,
     key: "app",
-    ...state.settings,
     targetKcal,
-    mode,
-    goalPercent: nextGoalPercent,
-    calculatedTargetKcal: calculationChanged ? null : state.settings.calculatedTargetKcal,
     language: state.language,
+    calculatedTargetKcal: targetKcal,
     initialized: true,
   });
   await refreshData();
-  showToast(t(targetKcal === null ? "toast.targetDisabled" : "toast.targetSaved"));
+  const refreshedForm = document.getElementById("calculator-form");
+  if (calculatorDraft && refreshedForm) {
+    for (const [name, value] of Object.entries(calculatorDraft)) {
+      const field = refreshedForm.elements.namedItem(name);
+      if (!field) continue;
+      if (field.type === "hidden" && field.closest(".custom-select")) setCustomSelectValue(field.closest(".custom-select"), value);
+      else field.value = value;
+    }
+    const activity = refreshedForm.elements.namedItem("activityLevel");
+    const summary = document.getElementById("activity-summary");
+    if (activity && summary) summary.innerHTML = activitySummaryHtml(Number(activity.value));
+    const disclosure = document.querySelector(".manual-support");
+    if (disclosure) disclosure.open = manualSupportOpen;
+  }
+  showToast(t(targetKcal === null ? "settings.goalNeedsMaintenance" : "settings.goalSaved"));
 }
 
-async function recalculateFromForm(form) {
+async function recalculateFromForm(form, { refresh = true, quiet = false } = {}) {
   const formData = new FormData(form);
   const readNumber = (key) => {
     const value = String(formData.get(key) || "").trim();
@@ -791,9 +872,10 @@ async function recalculateFromForm(form) {
   const workouts = workoutsValue === "" ? null : Number(workoutsValue);
   const manualValue = String(formData.get("manualMaintenanceKcal") || "").trim();
   const manualMaintenanceKcal = manualValue === "" ? null : parseLocalizedNumber(manualValue);
-  if ((age !== null && (!Number.isInteger(age) || age <= 0)) || (heightCm !== null && heightCm <= 0) || (weightKg !== null && weightKg <= 0)) return showToast(t("calculator.profileInvalid"));
-  if (workouts !== null && (!Number.isInteger(workouts) || workouts < 0 || workouts > 7)) return showToast(t("calculator.workoutsInvalid"));
-  if (manualValue !== "" && (manualMaintenanceKcal === null || manualMaintenanceKcal < 0)) return showToast(t("form.numberInvalid"));
+  const report = (key) => { if (!quiet) showToast(t(key)); };
+  if ((age !== null && (!Number.isInteger(age) || age <= 0)) || (heightCm !== null && heightCm <= 0) || (weightKg !== null && weightKg <= 0)) return report("calculator.profileInvalid");
+  if (workouts !== null && (!Number.isInteger(workouts) || workouts < 0 || workouts > 7)) return report("calculator.workoutsInvalid");
+  if (manualValue !== "" && (manualMaintenanceKcal === null || manualMaintenanceKcal < 0)) return report("form.numberInvalid");
   const calculator = {
     sex: sex === "male" || sex === "female" ? sex : null,
     age,
@@ -804,41 +886,57 @@ async function recalculateFromForm(form) {
   };
   const settingsForCalculation = { ...state.settings, manualMaintenanceKcal };
   const plan = calculateCaloriePlan(calculator, settingsForCalculation);
-  if (!plan) return showToast(t("calculator.profileRequired"));
+  const targetKcal = plan?.calculatedTargetKcal ?? null;
   await dbPut("settings", {
     key: "app",
     ...state.settings,
     calculator,
     manualMaintenanceKcal,
-    calculatedMaintenanceKcal: plan.calculatedMaintenanceKcal,
-    calculatedTargetKcal: plan.calculatedTargetKcal,
+    calculatedMaintenanceKcal: plan?.calculatedMaintenanceKcal ?? null,
+    targetKcal,
+    calculatedTargetKcal: targetKcal,
     language: state.language,
     initialized: true,
   });
-  await refreshData();
-  showToast(t("calculator.calculationSaved"));
-}
-
-async function applyCalculatedTarget() {
-  const targetKcal = state.settings.calculatedTargetKcal;
-  if (targetKcal === null || targetKcal === undefined) return;
-  await dbPut("settings", { key: "app", ...state.settings, targetKcal, language: state.language, initialized: true });
-  await refreshData();
-  showToast(t("calculator.targetApplied"));
+  if (refresh) {
+    await refreshData();
+  } else {
+    state.settings = normalizeSettings({
+      ...state.settings,
+      calculator,
+      manualMaintenanceKcal,
+      calculatedMaintenanceKcal: plan?.calculatedMaintenanceKcal ?? null,
+      targetKcal,
+      calculatedTargetKcal: targetKcal,
+    });
+    updateCalculatorValues(calculator, plan, state.settings);
+  }
+  if (!quiet) showToast(t(plan ? "calculator.calculationSaved" : "calculator.profileRequired"));
 }
 
 async function changeLanguage(language) {
   const nextLanguage = language === "en" ? "en" : "uk";
   if (nextLanguage === state.language) return;
-  const targetInput = document.getElementById("target-kcal");
-  const unsavedTarget = targetInput?.value;
+  const form = document.getElementById("calculator-form");
+  const draft = form ? Object.fromEntries([...new FormData(form).entries()]) : null;
+  const manualSupportOpen = document.querySelector(".manual-support")?.open || false;
   await dbPut("settings", { key: "app", ...state.settings, language: nextLanguage, initialized: true });
   state.language = nextLanguage;
   state.settings.language = nextLanguage;
   render();
-  if (unsavedTarget !== undefined) {
-    const newTargetInput = document.getElementById("target-kcal");
-    if (newTargetInput) newTargetInput.value = unsavedTarget;
+  if (draft) {
+    const newForm = document.getElementById("calculator-form");
+    for (const [name, value] of Object.entries(draft)) {
+      const field = newForm?.elements.namedItem(name);
+      if (!field) continue;
+      if (field.type === "hidden" && field.closest(".custom-select")) setCustomSelectValue(field.closest(".custom-select"), value);
+      else field.value = value;
+    }
+    const activity = newForm?.elements.namedItem("activityLevel");
+    const summary = document.getElementById("activity-summary");
+    if (activity && summary) summary.innerHTML = activitySummaryHtml(Number(activity.value));
+    const disclosure = document.querySelector(".manual-support");
+    if (disclosure) disclosure.open = manualSupportOpen;
   }
   showToast(t("settings.languageSaved"));
 }
@@ -981,6 +1079,39 @@ function setView(view) {
 }
 
 document.addEventListener("click", async (event) => {
+  const selectOption = event.target.closest("[data-select-option]");
+  if (selectOption) {
+    const select = selectOption.closest(".custom-select");
+    const input = select?.querySelector('input[type="hidden"]');
+    if (!input) return;
+    setCustomSelectValue(select, selectOption.dataset.value);
+    closeCustomSelects();
+    try {
+      if (input.name === "language") await changeLanguage(input.value);
+      else if (input.name === "mode") {
+        updateGoalModePresentation(input.value);
+        const form = document.getElementById("settings-form");
+        if (form) await saveSettingsFromForm(form);
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : t("error.cannotSave"));
+    }
+    return;
+  }
+  const selectToggle = event.target.closest("[data-select-toggle]");
+  if (selectToggle) {
+    const select = selectToggle.closest(".custom-select");
+    const open = select?.classList.contains("is-open");
+    closeCustomSelects(select);
+    if (select && !open) {
+      select.classList.add("is-open");
+      selectToggle.setAttribute("aria-expanded", "true");
+      const menu = select.querySelector(".select-menu");
+      if (menu) menu.hidden = false;
+    } else if (select) closeCustomSelects();
+    return;
+  }
+  if (!event.target.closest(".custom-select")) closeCustomSelects();
   const navButton = event.target.closest("[data-view]");
   if (navButton) {
     const nextView = navButton.dataset.view;
@@ -1011,7 +1142,6 @@ document.addEventListener("click", async (event) => {
       if (input?.value) { state.selectedDate = input.value; setView("today"); }
     } else if (action === "open-history-day") { state.selectedDate = button.dataset.date; setView("today"); }
     else if (action === "history-more") { state.historyLimit += 60; render(); }
-    else if (action === "apply-calculated-target") await applyCalculatedTarget();
     else if (action === "export-backup") await exportBackup();
     else if (action === "import-open") document.getElementById("backup-file")?.click();
     else if (action === "reset-open") openResetConfirmation();
@@ -1021,8 +1151,12 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("input", (event) => {
-  if (event.target.id === "goal-mode") {
-    updateGoalModePresentation(event.target.value);
+  if (event.target.id === "manual-maintenance") {
+    clearTimeout(state.manualMaintenanceTimer);
+    const form = event.target.form;
+    state.manualMaintenanceTimer = setTimeout(() => {
+      if (form) recalculateFromForm(form, { refresh: false, quiet: true }).catch((error) => showToast(error instanceof Error ? error.message : t("error.cannotSave")));
+    }, 500);
   } else if (event.target.id === "goal-percent") {
     const output = document.getElementById("goal-percent-value");
     if (output) output.value = `${event.target.value}%`;
@@ -1043,13 +1177,12 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("change", async (event) => {
-  if (event.target.id === "goal-mode") {
-    updateGoalModePresentation(event.target.value);
+  if (event.target.id === "goal-percent") {
+    const form = document.getElementById("settings-form");
+    if (form) await saveSettingsFromForm(form);
   } else if (event.target.id === "selected-date" && event.target.value) {
     state.selectedDate = event.target.value;
     render();
-  } else if (event.target.id === "language-select") {
-    await changeLanguage(event.target.value);
   } else if (event.target.id === "backup-file" && event.target.files?.[0]) {
     await importBackupFile(event.target.files[0]);
     event.target.value = "";
@@ -1063,7 +1196,10 @@ document.addEventListener("submit", async (event) => {
     if (form.id === "product-form") await saveProductFromForm(form);
     else if (form.id === "entry-form") await saveEntryFromForm(form);
     else if (form.id === "settings-form") await saveSettingsFromForm(form);
-    else if (form.id === "calculator-form") await recalculateFromForm(form);
+    else if (form.id === "calculator-form") {
+      clearTimeout(state.manualMaintenanceTimer);
+      await recalculateFromForm(form);
+    }
     else if (form.id === "confirm-form") {
       if (state.confirmation?.phrase && new FormData(form).get("phrase") !== state.confirmation.phrase) {
         showToast(t("confirm.wrongPhrase"));
@@ -1086,6 +1222,7 @@ for (const gestureName of ["gesturestart", "gesturechange", "gestureend"]) {
 }
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && modalRoot.innerHTML) closeModal();
+  if (event.key === "Escape") closeCustomSelects();
 });
 
 async function start() {
