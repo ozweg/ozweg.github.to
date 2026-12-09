@@ -437,6 +437,15 @@ export function appLocale(language = "uk") {
   return language === "en" ? "en-GB" : "uk-UA";
 }
 
+export function formatNumericValue(value, language = "uk", { exact = false } = {}) {
+  const numeric = Number(value ?? 0);
+  const rounded = exact ? numeric : Math.sign(numeric) * Math.floor(Math.abs(numeric) + 0.5);
+  return new Intl.NumberFormat(appLocale(language), {
+    maximumFractionDigits: exact ? 20 : 0,
+    useGrouping: true,
+  }).format(rounded);
+}
+
 export function translate(language, key, values = {}) {
   const dictionary = messages[language] || messages.uk;
   const template = dictionary[key] ?? messages.uk[key] ?? key;

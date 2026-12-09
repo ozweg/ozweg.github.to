@@ -18,7 +18,7 @@ import {
   totalMacros,
   validateBackup,
 } from "./core.mjs";
-import { appLocale, translate, translateCount, translatedSeedNote } from "./i18n.mjs";
+import { appLocale, formatNumericValue, translate, translateCount, translatedSeedNote } from "./i18n.mjs";
 
 const DB_NAME = "kbzhv-local-tracker";
 const DB_VERSION = 2;
@@ -49,12 +49,8 @@ const state = {
 const t = (key, values) => translate(state.language, key, values);
 const numberLocale = () => appLocale(state.language);
 
-function formatNumber(value) {
-  return new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: 2 }).format(Number(value || 0));
-}
-
-function formatKcal(value) {
-  return new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: 2 }).format(Number(value || 0));
+function formatNumber(value, options = {}) {
+  return formatNumericValue(value, state.language, options);
 }
 
 function formatDate(key, short = false) {
@@ -315,7 +311,7 @@ function render() {
 function renderToday() {
   const entries = entriesOn(state.selectedDate);
   const totals = totalMacros(entries);
-  const kcalText = formatKcal(totals.kcal);
+  const kcalText = formatNumber(totals.kcal);
   const kcalDigits = (kcalText.match(/\d/g) || []).length;
   const kcalFontSize = Math.max(32, 68 - Math.max(0, kcalDigits - 3) * 8);
   const dayPlan = daySnapshotFor(state.selectedDate) || createDaySnapshot(state.selectedDate, state.settings);
@@ -323,7 +319,7 @@ function renderToday() {
   const difference = targetDifference(totals.kcal, target);
   const sign = goalStatus(totals.kcal, dayPlan, entries.length > 0);
   const progress = target && target > 0 ? Math.min(100, Math.max(0, totals.kcal / target * 100)) : 0;
-  const diffText = difference === null ? t("today.targetDisabled") : difference === 0 ? t("today.targetReached") : difference > 0 ? t("today.aboveTarget", { value: formatKcal(difference) }) : t("today.remaining", { value: formatKcal(Math.abs(difference)) });
+  const diffText = difference === null ? t("today.targetDisabled") : difference === 0 ? t("today.targetReached") : difference > 0 ? t("today.aboveTarget", { value: formatNumber(difference) }) : t("today.remaining", { value: formatNumber(Math.abs(difference)) });
 
   const dayTitle = state.selectedDate === localDateKey() ? t("today.title") : readableDate(state.selectedDate);
   return `<section class="screen">
@@ -339,10 +335,10 @@ function renderToday() {
     <div class="calorie-card">
       <div class="calorie-top">
         <div><div class="metric-label">${escapeText("today.calories")}</div><div class="calorie-value" style="--kcal-size:${kcalFontSize}px"><strong>${kcalText}</strong><span>${escapeText("unit.kcal")}</span></div></div>
-        <span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText(entries.length ? "aria.dailyStatus" : "aria.noEntries")}">${sign}</span>
+        ${statusIndicator(sign, entries.length ? "aria.dailyStatus" : "aria.noEntries")}
       </div>
-      ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatKcal(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatKcal(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
-        <div class="calorie-foot"><span>${escapeText("today.targetLabel", { value: formatKcal(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
+      ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatNumber(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatNumber(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
+        <div class="calorie-foot"><span>${escapeText("today.targetLabel", { value: formatNumber(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
       <div class="macro-grid" aria-label="${escapeText("aria.macroSummary")}">
         ${macroCard("macro.protein", totals.protein)}${macroCard("macro.fat", totals.fat)}${macroCard("macro.carbs", totals.carbs)}
       </div>
@@ -357,9 +353,16 @@ function macroCard(labelKey, value) {
   return `<div class="macro-card"><span>${escapeText(labelKey)}</span><strong>${value === null ? "?" : formatNumber(value)} <small>${escapeText("unit.grams")}</small></strong></div>`;
 }
 
-function macroTriplet(protein, fat, carbs) {
-  const grams = escapeText("unit.grams");
-  return `${escapeText("macro.proteinShort")} ${formatNumber(protein)} ${grams} · ${escapeText("macro.fatShort")} ${formatNumber(fat)} ${grams} · ${escapeText("macro.carbsShort")} ${formatNumber(carbs)} ${grams}`;
+function macroTriplet(protein, fat, carbs, { exact = false, includeUnit = true } = {}) {
+  const grams = includeUnit ? ` ${escapeText("unit.grams")}` : "";
+  const options = { exact };
+  return `${escapeText("macro.proteinShort")} ${formatNumber(protein, options)}${grams} · ${escapeText("macro.fatShort")} ${formatNumber(fat, options)}${grams} · ${escapeText("macro.carbsShort")} ${formatNumber(carbs, options)}${grams}`;
+}
+
+function statusIndicator(sign, ariaLabelKey) {
+  const symbol = sign === "-" ? "−" : sign;
+  const stateName = sign === "+" ? "plus" : sign === "-" ? "minus" : "unknown";
+  return `<span class="status-pill" data-status="${stateName}" aria-label="${escapeText(ariaLabelKey)}">${symbol}</span>`;
 }
 
 function renderDateField(id, date, labelKey) {
@@ -371,10 +374,10 @@ function renderEntryCard(entry) {
   return `<article class="entry-card">
     <div>
       <div class="entry-title">${escapeHtml(entry.snapshot.name)}</div>
-      <div class="entry-subtitle">${formatNumber(entry.grams)} ${escapeText("unit.grams")}</div>
+      <div class="entry-subtitle">${formatNumber(entry.grams, { exact: true })} ${escapeText("unit.grams")}</div>
       <div class="entry-macros">${macroTriplet(macros.protein, macros.fat, macros.carbs)}</div>
     </div>
-    <div><div class="entry-calories">${formatKcal(macros.kcal)} ${escapeText("unit.kcal")}</div>
+    <div><div class="entry-calories">${formatNumber(macros.kcal)} ${escapeText("unit.kcal")}</div>
       <div class="entry-actions">
         <button class="mini-action" type="button" data-action="edit-entry" data-id="${escapeHtml(entry.id)}" aria-label="${escapeText("form.editEntryAria")}">${icon("edit", 17)}</button>
         <button class="mini-action" type="button" data-action="delete-entry" data-id="${escapeHtml(entry.id)}" aria-label="${escapeText("form.deleteEntryAria")}">${icon("delete", 17)}</button>
@@ -402,8 +405,8 @@ function filterProducts(query) {
 function renderProductCards(products) {
   if (!products.length) return `<div class="empty-state"><strong>${escapeText(state.products.length ? "products.notFound" : "products.empty")}</strong><span>${escapeText(state.products.length ? "products.trySearch" : "products.addFirst")}</span></div>`;
   return products.map((product) => `<article class="product-card">
-    <div><h3>${escapeHtml(product.name)}</h3><div class="product-meta">${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100)} / 100 ${escapeText("unit.grams")}</div>${product.sourceNote ? `<div class="product-note">${escapeHtml(translatedSeedNote(state.language, product.sourceNote))}</div>` : ""}</div>
-    <div><div class="product-energy">${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")}</div><div class="entry-actions">
+    <div><h3>${escapeHtml(product.name)}</h3><div class="product-meta">${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100, { exact: true })} / 100 ${escapeText("unit.grams")}</div>${product.sourceNote ? `<div class="product-note">${escapeHtml(translatedSeedNote(state.language, product.sourceNote))}</div>` : ""}</div>
+    <div><div class="product-energy">${formatNumber(product.kcalPer100, { exact: true })} ${escapeText("unit.kcal")}</div><div class="entry-actions">
       <button class="mini-action" type="button" data-action="edit-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.edit")}">${icon("edit", 17)}</button>
       <button class="mini-action" type="button" data-action="delete-product" data-id="${escapeHtml(product.id)}" aria-label="${escapeText("products.delete")}">${icon("delete", 17)}</button>
     </div></div>
@@ -428,10 +431,10 @@ function renderHistory() {
       const dayPlan = daySnapshotFor(day.date) || createDaySnapshot(day.date, state.settings);
       const sign = goalStatus(day.totals.kcal, dayPlan, true);
       const difference = targetDifference(day.totals.kcal, dayPlan.targetKcal);
-      const delta = difference === null ? t("history.noTarget") : difference === 0 ? t("history.atTarget") : difference > 0 ? t("history.aboveTarget", { value: `${formatKcal(difference)} ${t("unit.kcal")}` }) : t("history.belowTarget", { value: `${formatKcal(Math.abs(difference))} ${t("unit.kcal")}` });
+      const delta = difference === null ? t("history.noTarget") : difference === 0 ? t("history.atTarget") : difference > 0 ? t("history.aboveTarget", { value: `${formatNumber(difference)} ${t("unit.kcal")}` }) : t("history.belowTarget", { value: `${formatNumber(Math.abs(difference))} ${t("unit.kcal")}` });
       return `<button class="history-card ${day.date === state.selectedDate ? "selected" : ""}" type="button" data-action="open-history-day" data-date="${escapeHtml(day.date)}">
-        <div><div class="history-date">${escapeHtml(readableDate(day.date, true))}</div><div class="history-detail">${macroTriplet(day.totals.protein, day.totals.fat, day.totals.carbs)} · ${escapeHtml(delta)}</div></div>
-        <div class="history-kcal">${formatKcal(day.totals.kcal)} ${escapeText("unit.kcal")}</div><span class="status-pill ${sign === "+" ? "plus" : sign === "-" ? "minus" : ""}" aria-label="${escapeText(sign === "?" ? "aria.noEntries" : "aria.dailyStatus")}">${sign}</span>
+        <div><div class="history-date">${escapeHtml(readableDate(day.date, true))}</div><div class="history-detail">${macroTriplet(day.totals.protein, day.totals.fat, day.totals.carbs, { includeUnit: false })} · ${escapeHtml(delta)}</div></div>
+        <div class="history-kcal">${formatNumber(day.totals.kcal)} ${escapeText("unit.kcal")}</div>${statusIndicator(sign, sign === "?" ? "aria.noEntries" : "aria.dailyStatus")}
       </button>`;
     }).join("")}</div>${days.length > visible.length ? `<button class="secondary-button full" type="button" data-action="history-more">${escapeText("history.showMore")}</button>` : ""}` : `<div class="empty-state"><strong>${escapeText("history.emptyTitle")}</strong><span>${escapeText("history.emptyBody")}</span></div>`}
   </section>`;
@@ -443,8 +446,8 @@ function renderWeeklyCard(week) {
   const statusKey = `weekly.status.${week.status}`;
   return `<section class="weekly-card" aria-label="${escapeText("weekly.title")}">
     <div class="calorie-top">
-      <div><h2>${escapeText("weekly.title")}</h2><div class="calorie-value" style="--kcal-size:42px"><strong>${unavailable ? "???" : formatKcal(values.kcal)}</strong><span>${escapeText("unit.kcal")}</span></div></div>
-      <span class="status-pill ${week.indicator === "+" ? "plus" : week.indicator === "-" ? "minus" : ""}" aria-label="${escapeText(week.indicator === "?" ? "weekly.insufficient" : "aria.dailyStatus")}">${week.indicator}</span>
+      <div><h2>${escapeText("weekly.title")}</h2><div class="calorie-value" style="--kcal-size:42px"><strong>${unavailable ? "???" : formatNumber(values.kcal)}</strong><span>${escapeText("unit.kcal")}</span></div></div>
+      ${statusIndicator(week.indicator, week.indicator === "?" ? "weekly.insufficient" : "aria.dailyStatus")}
     </div>
     <div class="weekly-status">${escapeText(statusKey)}</div>
     <div class="macro-grid weekly-macros" aria-label="${escapeText("aria.macroSummary")}">
@@ -481,7 +484,7 @@ function renderSettings() {
   const recommendedFat = weight === null ? null : Number(weight);
   const recommendedCarbs = calculatedTarget === null || weight === null
     ? null
-    : Math.round((Number(calculatedTarget) - recommendedProtein * 4 - recommendedFat * 9) / 4);
+    : (Number(calculatedTarget) - recommendedProtein * 4 - recommendedFat * 9) / 4;
   const activityLevel = calculator.activityLevel || 0;
   const activitySummary = activityLevel ? activitySummaryHtml(activityLevel) : escapeText("calculator.activityChoose");
   const goalPercentageHidden = state.settings.mode === "maintenance" ? "hidden" : "";
@@ -511,14 +514,14 @@ function renderSettings() {
         </div>
         <div class="field"><label for="strength-workouts">${escapeText("calculator.strengthWorkouts")}</label><input id="strength-workouts" name="strengthWorkoutsPerWeek" type="number" inputmode="numeric" min="0" max="7" step="1" placeholder="0–7" value="${calculator.strengthWorkoutsPerWeek === null ? "" : escapeHtml(String(calculator.strengthWorkoutsPerWeek))}" /></div>
         <div class="calculator-results">
-          <div><span>${escapeText("calculator.bmr")}</span><strong>${bmr === null ? "—" : `${formatKcal(bmr)} ${escapeText("unit.kcal")}`}</strong></div>
-          <div><span>${escapeText("calculator.calculatedMaintenance")}</span><strong>${calculatedMaintenance === null ? "—" : `${formatKcal(calculatedMaintenance)} ${escapeText("unit.kcal")}`}</strong></div>
-          <div><span>${escapeText("calculator.effectiveMaintenance")}</span><strong>${effectiveMaintenance === null ? "—" : `${formatKcal(effectiveMaintenance)} ${escapeText("unit.kcal")}`}</strong></div>
-          <div><span>${escapeText("calculator.calculatedTarget")}</span><strong>${calculatedTarget === null ? "—" : `${formatKcal(calculatedTarget)} ${escapeText("unit.kcal")}`}</strong></div>
+          <div><span>${escapeText("calculator.bmr")}</span><strong>${bmr === null ? "—" : `${formatNumber(bmr)} ${escapeText("unit.kcal")}`}</strong></div>
+          <div><span>${escapeText("calculator.calculatedMaintenance")}</span><strong>${calculatedMaintenance === null ? "—" : `${formatNumber(calculatedMaintenance)} ${escapeText("unit.kcal")}`}</strong></div>
+          <div><span>${escapeText("calculator.effectiveMaintenance")}</span><strong>${effectiveMaintenance === null ? "—" : `${formatNumber(effectiveMaintenance)} ${escapeText("unit.kcal")}`}</strong></div>
+          <div><span>${escapeText("calculator.calculatedTarget")}</span><strong>${calculatedTarget === null ? "—" : `${formatNumber(calculatedTarget)} ${escapeText("unit.kcal")}`}</strong></div>
         </div>
         <details class="manual-support">
           <summary>${escapeText("calculator.adjustMaintenance")}</summary>
-          <p>${escapeText("calculator.calculatedMaintenance")} · ${calculatedMaintenance === null ? "—" : `${formatKcal(calculatedMaintenance)} ${escapeText("unit.kcal")}`}</p>
+          <p>${escapeText("calculator.calculatedMaintenance")} · ${calculatedMaintenance === null ? "—" : `${formatNumber(calculatedMaintenance)} ${escapeText("unit.kcal")}`}</p>
           <div class="field"><label for="manual-maintenance">${escapeText("calculator.manualMaintenance")}</label><input id="manual-maintenance" name="manualMaintenanceKcal" type="text" inputmode="decimal" autocomplete="off" placeholder="${escapeText("calculator.manualPlaceholder")}" value="${state.settings.manualMaintenanceKcal === null ? "" : escapeHtml(String(state.settings.manualMaintenanceKcal))}" /></div>
           <p>${escapeText("calculator.manualHelp")}</p>
         </details>
@@ -572,20 +575,20 @@ function updateCalculatorValues(calculator, plan, settings) {
   const target = settings.targetKcal;
   const results = [...document.querySelectorAll(".calculator-results strong")];
   [bmr, calculatedMaintenance, effectiveMaintenance, target].forEach((value, index) => {
-    if (results[index]) results[index].textContent = value === null ? "—" : `${formatKcal(value)} ${t("unit.kcal")}`;
+    if (results[index]) results[index].textContent = value === null ? "—" : `${formatNumber(value)} ${t("unit.kcal")}`;
   });
   const weight = calculator.weightKg === null ? null : Number(calculator.weightKg);
   const recommendations = [
     weight === null ? null : 2 * weight,
     weight,
-    target === null || weight === null ? null : Math.round((Number(target) - 2 * weight * 4 - weight * 9) / 4),
+    target === null || weight === null ? null : (Number(target) - 2 * weight * 4 - weight * 9) / 4,
   ];
   document.querySelectorAll(".recommendation-grid strong").forEach((element, index) => {
     const value = recommendations[index];
     element.textContent = value === null || value === undefined ? "—" : `${formatNumber(value)} ${t("unit.grams")}`;
   });
   const supportSummary = document.querySelector(".manual-support > p");
-  if (supportSummary) supportSummary.textContent = `${t("calculator.calculatedMaintenance")} · ${calculatedMaintenance === null ? "—" : `${formatKcal(calculatedMaintenance)} ${t("unit.kcal")}`}`;
+  if (supportSummary) supportSummary.textContent = `${t("calculator.calculatedMaintenance")} · ${calculatedMaintenance === null ? "—" : `${formatNumber(calculatedMaintenance)} ${t("unit.kcal")}`}`;
 }
 
 function updateGoalModePresentation(mode) {
@@ -656,7 +659,7 @@ function renderPickerResults(query = "") {
   if (!target) return;
   const normalized = String(query || "").trim().toLocaleLowerCase(numberLocale());
   const products = state.products.filter((product) => !normalized || product.name.toLocaleLowerCase(numberLocale()).includes(normalized));
-  target.innerHTML = products.length ? products.map((product) => `<button class="picker-option" type="button" data-action="picker-select" data-id="${escapeHtml(product.id)}"><span><strong>${escapeHtml(product.name)}</strong><small>${formatKcal(product.kcalPer100)} ${escapeText("unit.kcal")} · ${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100)} / 100 ${escapeText("unit.grams")}</small></span>${icon("right", 17)}</button>`).join("") : `<div class="empty-state"><strong>${escapeText("form.notFoundProduct")}</strong><span>${escapeText("form.addProductToBase")}</span></div>`;
+  target.innerHTML = products.length ? products.map((product) => `<button class="picker-option" type="button" data-action="picker-select" data-id="${escapeHtml(product.id)}"><span><strong>${escapeHtml(product.name)}</strong><small>${formatNumber(product.kcalPer100)} ${escapeText("unit.kcal")} · ${macroTriplet(product.proteinPer100, product.fatPer100, product.carbsPer100)} / 100 ${escapeText("unit.grams")}</small></span>${icon("right", 17)}</button>`).join("") : `<div class="empty-state"><strong>${escapeText("form.notFoundProduct")}</strong><span>${escapeText("form.addProductToBase")}</span></div>`;
 }
 
 function openEntryForm(product, grams = 100, editEntryId = null, productId = product.id || null) {
@@ -665,7 +668,7 @@ function openEntryForm(product, grams = 100, editEntryId = null, productId = pro
   state.entryDraft = { product, grams: amount, editEntryId, productId };
   const macros = calculateMacros(product, amount);
   const content = `<form id="entry-form">
-    <div class="notice">${escapeHtml(t("form.productPer100", { name: product.name, value: formatKcal(product.kcalPer100) }))}</div>
+    <div class="notice">${escapeHtml(t("form.productPer100", { name: product.name, value: formatNumber(product.kcalPer100) }))}</div>
     <button class="text-button" type="button" data-action="entry-choose-product">${escapeText("form.changeProduct")}</button>
     <div class="field"><label for="entry-grams">${escapeText("form.amount")}</label><input id="entry-grams" name="grams" type="text" inputmode="decimal" data-numeric="true" required value="${escapeHtml(amount)}" /></div>
     <div id="entry-preview" class="amount-preview">${previewMacros(macros)}</div>

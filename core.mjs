@@ -118,7 +118,7 @@ export function calculateCaloriePlan(profile = {}, settings = {}) {
   const workouts = optionalNumber(profile.strengthWorkoutsPerWeek);
   const factor = Number.isInteger(level) && level >= 1 && level <= ACTIVITY_FACTORS.length ? ACTIVITY_FACTORS[level - 1] : null;
   const completeActivityProfile = bmr !== null && factor !== null && Number.isInteger(workouts) && workouts >= 0 && workouts <= 7;
-  const calculatedMaintenanceKcal = completeActivityProfile ? Math.round(bmr * factor + 30 * workouts) : null;
+  const calculatedMaintenanceKcal = completeActivityProfile ? bmr * factor + 30 * workouts : null;
   const manualMaintenanceKcal = optionalNumber(settings.manualMaintenanceKcal);
   const maintenanceKcal = manualMaintenanceKcal ?? calculatedMaintenanceKcal;
   if (maintenanceKcal === null) return null;
@@ -127,11 +127,11 @@ export function calculateCaloriePlan(profile = {}, settings = {}) {
     ? Number(settings.goalPercent)
     : DEFAULT_GOAL_PERCENT;
   const multiplier = mode === "deficit" ? 1 - percent / 100 : mode === "surplus" ? 1 + percent / 100 : 1;
-  const calculatedTargetKcal = Math.round(maintenanceKcal * multiplier);
+  const calculatedTargetKcal = maintenanceKcal * multiplier;
   const weightKg = optionalNumber(profile.weightKg);
   const proteinGrams = weightKg === null ? null : 2 * weightKg;
   const fatGrams = weightKg === null ? null : weightKg;
-  const carbsGrams = weightKg === null ? null : Math.round((calculatedTargetKcal - proteinGrams * 4 - fatGrams * 9) / 4);
+  const carbsGrams = weightKg === null ? null : (calculatedTargetKcal - proteinGrams * 4 - fatGrams * 9) / 4;
   return {
     bmrKcal: bmr,
     calculatedMaintenanceKcal,
