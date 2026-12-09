@@ -22,7 +22,9 @@
 
 * { box-sizing: border-box; }
 html { width: 100%; min-height: 100%; overflow-x: clip; background: var(--bg); touch-action: pan-x pan-y; }
-body { width: 100%; min-width: 320px; min-height: 100vh; margin: 0; overflow-x: clip; color: var(--text); background: var(--bg); touch-action: pan-x pan-y; }
+body { width: 100%; min-width: 320px; min-height: 100vh; margin: 0; overflow-x: clip; color: var(--text); background: var(--bg); touch-action: pan-x pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, select, [contenteditable="true"], [contenteditable=""] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 button, input, select { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
@@ -78,10 +80,14 @@ p { line-height: 1.55; }
 .weekly-card h2 { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; }
 .weekly-card .calorie-value { margin-top: 9px; }
 .weekly-card .calorie-value strong { letter-spacing: -.045em; }
-.weekly-status { margin-top: 8px; color: var(--quiet); font-size: 13px; }
+.weekly-status { margin-top: 8px; font-size: 13px; }
 .weekly-macros { margin: 14px -19px -18px; }
-.calorie-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.info-message { color: var(--muted); }
+.calorie-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; font-size: 12px; line-height: 1.45; }
 .calorie-foot span { min-width: 0; }
+.target-action-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 46%); align-items: center; gap: 8px; }
+.target-action-row > span { overflow-wrap: anywhere; }
+.target-action-row > .text-button { width: 100%; min-width: 0; justify-content: flex-end; text-align: right; white-space: normal; line-height: 1.35; }
 .macro-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 14px 0 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
 .macro-card { min-width: 0; padding: 14px 10px 15px; }
 .macro-card + .macro-card { border-left: 1px solid var(--line-soft); }

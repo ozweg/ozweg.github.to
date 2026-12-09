@@ -338,7 +338,7 @@ function renderToday() {
         ${statusIndicator(sign, entries.length ? "aria.dailyStatus" : "aria.noEntries")}
       </div>
       ${target !== null ? `<div class="progress-track" role="progressbar" aria-label="${escapeText("today.targetLabel", { value: formatNumber(target) })}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${formatNumber(progress)}"><div class="progress-fill" style="width:${progress}%"></div></div>
-        <div class="calorie-foot"><span>${escapeText("today.targetLabel", { value: formatNumber(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
+        <div class="calorie-foot info-message"><span>${escapeText("today.targetLabel", { value: formatNumber(target) })}</span><span>${escapeHtml(diffText)}</span></div>` : `<div class="calorie-foot target-action-row info-message"><span>${escapeHtml(diffText)}</span><button class="text-button" type="button" data-view="settings">${escapeText("today.enableTarget")}</button></div>`}
       <div class="macro-grid" aria-label="${escapeText("aria.macroSummary")}">
         ${macroCard("macro.protein", totals.protein)}${macroCard("macro.fat", totals.fat)}${macroCard("macro.carbs", totals.carbs)}
       </div>
@@ -449,7 +449,7 @@ function renderWeeklyCard(week) {
       <div><h2>${escapeText("weekly.title")}</h2><div class="calorie-value" style="--kcal-size:42px"><strong>${unavailable ? "???" : formatNumber(values.kcal)}</strong><span>${escapeText("unit.kcal")}</span></div></div>
       ${statusIndicator(week.indicator, week.indicator === "?" ? "weekly.insufficient" : "aria.dailyStatus")}
     </div>
-    <div class="weekly-status">${escapeText(statusKey)}</div>
+    <div class="weekly-status info-message">${escapeText(statusKey)}</div>
     <div class="macro-grid weekly-macros" aria-label="${escapeText("aria.macroSummary")}">
       ${macroCard("macro.protein", unavailable ? null : values.protein)}${macroCard("macro.fat", unavailable ? null : values.fat)}${macroCard("macro.carbs", unavailable ? null : values.carbs)}
     </div>
